@@ -21,6 +21,12 @@ The first prototype will:
 4. Keep the software architecture open to other desktop platforms. Explore a companion or continuation experience on a phone or another device so the product has a credible mobile and cross-device learning story.
 5. Keep the learner in control: show what the AI inferred, allow corrections, offer hints before full solutions, and let the learner decide when to submit or request help.
 
+## Cross-platform boundary
+
+macOS is the first prototype platform, not a product lock-in. Windows is the first cross-platform validation target, including an early check that the tablet's pen position, pressure, eraser, and mapping reach the application on a teammate's Windows machine. Keep stroke capture and saved work behind a platform-neutral model (normalized coordinates, pressure/tilt where available, tool/button state, timestamps, and stroke boundaries); do not make a single OS-specific drawing format the canonical project format.
+
+Android is a later exploration. Although XPPen lists Android compatibility and OTG connection for the Deco 01 V3, Android's own input guidance warns that USB drawing-tablet input may not be delivered to ordinary apps on some devices. Validate the exact tablet, Android device, and app stack before treating Android as a supported handwriting-input platform.
+
 The current hardware candidate is **XPPen Deco 01 V3**. Its 10 × 6.25 inch active area is suitable for testing handwritten work; XPPen publishes a macOS driver, and OpenTabletDriver lists the model as supported. This is a candidate only; purchase and hands-on compatibility remain to be confirmed.
 
 ## Contest fit and risk
