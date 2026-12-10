@@ -1,0 +1,62 @@
+#pragma once
+#include <QtWidgets>
+#include <functional>
+#include <optional>
+
+enum class Tool { Pen, Marker, Eraser, Lasso };
+
+struct Sample {
+    QPointF page; // Relative to the writable area, in [0,1] on each axis.
+    quint64 time;
+    std::optional<qreal> pressure;
+    QPointF tilt;
+    Qt::MouseButtons buttons;
+};
+
+struct Stroke {
+    int id;
+    Tool tool;
+    QList<Sample> samples;
+};
+
+class Paper : public QWidget {
+public:
+    explicit Paper(QWidget *parent = nullptr);
+    Tool tool = Tool::Pen;
+    std::function<void()> changed;
+    std::function<void()> selected;
+    std::function<void(QPoint)> paletteRequested;
+    QList<Stroke> strokes;
+    QList<int> selection;
+    QString inputStatus = "等待输入";
+    void undo();
+    void redo();
+    QRectF inkArea() const;
+    QRectF selectionBounds() const;
+    QJsonArray readStrokes(const QList<int> &ids) const;
+    QImage selectionImage() const;
+    bool canUndo() const { return !past.isEmpty(); }
+    bool canRedo() const { return !future.isEmpty(); }
+protected:
+    void paintEvent(QPaintEvent *) override;
+    void mousePressEvent(QMouseEvent *) override;
+    void mouseMoveEvent(QMouseEvent *) override;
+    void mouseReleaseEvent(QMouseEvent *) override;
+    void tabletEvent(QTabletEvent *) override;
+    void contextMenuEvent(QContextMenuEvent *) override;
+private:
+    QPointF toWidget(QPointF page) const;
+    QPainterPath pathFor(const Stroke &) const;
+    void paintStroke(QPainter &, const Stroke &) const;
+    void apply(QEvent::Type phase, QPointF pos, Sample sample, bool eraser);
+    void clearSelection();
+    void remember();
+    void eraseBetween(QPointF start, QPointF end);
+    QList<QList<Stroke>> past, future;
+    Tool gestureTool = Tool::Pen;
+    QPolygonF lasso;
+    QPointF lastPos;
+    bool down = false;
+    bool erased = false;
+    int nextId = 1;
+};
