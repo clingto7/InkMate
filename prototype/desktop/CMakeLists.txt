@@ -1,9 +1,9 @@
 cmake_minimum_required(VERSION 3.21)
 project(InkMatePrototype LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
-find_package(Qt6 REQUIRED COMPONENTS Widgets)
-add_executable(InkMatePrototype MACOSX_BUNDLE WIN32 main.cpp paper.cpp ocrpanel.cpp)
-target_link_libraries(InkMatePrototype PRIVATE Qt6::Widgets)
+find_package(Qt6 REQUIRED COMPONENTS Widgets Network)
+add_executable(InkMatePrototype MACOSX_BUNDLE WIN32 main.cpp paper.cpp livecontext.cpp)
+target_link_libraries(InkMatePrototype PRIVATE Qt6::Widgets Qt6::Network)
 set_target_properties(InkMatePrototype PROPERTIES MACOSX_BUNDLE_BUNDLE_NAME "墨伴")
 
 set(INKMATE_OCR_PYTHON "python3" CACHE STRING "Python interpreter with rapidocr and onnxruntime")

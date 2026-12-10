@@ -29,6 +29,8 @@ Android is a later exploration. Although XPPen lists Android compatibility and O
 
 On 2026-12-10 the team confirmed **XPPen Deco 01 V3** as the first prototype tablet. Its 10 × 6.25 inch active area is suitable for testing handwritten work; XPPen publishes a macOS driver, and OpenTabletDriver lists the model as supported. Start with the manufacturer driver on macOS and Windows. Pen events and mapping on each platform remain to be checked with the physical tablet.
 
+The agent receives live page context as the learner writes. Local background OCR updates tentative line transcriptions alongside their originating strokes. The learner can keep writing while the agent observes, and chooses when to request feedback.
+
 The first desktop interaction to prototype is an explicit lasso gesture that produces a one-sentence margin note. Choosing **问墨伴** on that note opens a discussion anchored to the same strokes. Ordinary pen marks, including handwritten circles, stay on the page as ink.
 
 ## Contest fit and risk

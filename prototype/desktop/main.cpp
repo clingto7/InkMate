@@ -1,5 +1,5 @@
 #include "paper.h"
-#include "ocrpanel.h"
+#include "livecontext.h"
 
 // Desktop interaction prototype. Which arrangement keeps writing and margin discussion within reach?
 class Desk : public QMainWindow {
@@ -9,7 +9,7 @@ class Desk : public QMainWindow {
     QLabel *status = new QLabel;
     QWidget *discussion = new QWidget;
     QLabel *crop = new QLabel;
-    OcrPanel *ocr = new OcrPanel;
+    LiveContext *context = new LiveContext(paper);
     QTextEdit *history = new QTextEdit;
     QLineEdit *question = new QLineEdit;
     QAction *undoAction;
@@ -31,6 +31,7 @@ class Desk : public QMainWindow {
     void refresh() {
         status->setText(QString("%1     ·     %2 笔     ·     圈中 %3 笔")
             .arg(paper->inputStatus).arg(paper->strokes.size()).arg(paper->selection.size()));
+        if (!context->error().isEmpty()) status->setText(status->text()+"     ·     "+context->error());
         undoAction->setEnabled(paper->canUndo()); redoAction->setEnabled(paper->canRedo());
     }
     void updateThread() {
@@ -99,6 +100,7 @@ public:
         });
         head->addWidget(layoutChoice); column->addLayout(head);
         auto body=new QHBoxLayout; body->setSpacing(12); column->addLayout(body,1); body->addWidget(paper,1);
+        status->setToolTip("Agent 会话 PID  "+QString::number(QCoreApplication::applicationPid()));
         status->setObjectName("status"); column->addWidget(status);
 
         note->setObjectName("note"); note->setFixedWidth(150);
@@ -113,7 +115,7 @@ public:
         chatHead->addWidget(new QLabel("选区讨论 · 本地演示")); chatHead->addStretch();
         auto close=new QPushButton("收起"); chatHead->addWidget(close); chat->addLayout(chatHead);
         connect(close,&QPushButton::clicked,discussion,&QWidget::hide);
-        chat->addWidget(crop); chat->addWidget(ocr); history->setReadOnly(true); chat->addWidget(history,1);
+        chat->addWidget(crop); history->setReadOnly(true); chat->addWidget(history,1);
         question->setPlaceholderText("对这处笔迹追问…"); chat->addWidget(question);
         auto send=new QPushButton("发送"); chat->addWidget(send);
         auto submit=[this]{
@@ -126,10 +128,11 @@ public:
         connect(send,&QPushButton::clicked,this,submit); connect(question,&QLineEdit::returnPressed,this,submit);
         discussion->hide();
         paper->changed=[this]{refresh();};
+        paper->inkChanged=[this]{context->inkChanged();};
+        context->statusChanged=[this]{refresh();};
         paper->selected=[this]{
             discussion->hide(); question->clear();
-            const auto image = paper->selectionImage();
-            ocr->setImage(image);
+            const auto image = paper->strokeImage(paper->selection);
             if (!image.isNull())
                 crop->setPixmap(QPixmap::fromImage(image).scaled(220,70,Qt::KeepAspectRatio,Qt::SmoothTransformation));
             if (paper->selection.isEmpty()) note->hide();
@@ -140,6 +143,10 @@ public:
 };
 
 int main(int argc,char **argv) {
+    if (argc >= 2 && (QByteArray(argv[1])=="--read-context" || QByteArray(argv[1])=="--watch-context")) {
+        QCoreApplication cli(argc,argv);
+        return readAgentContext(cli.arguments().value(2),cli.arguments().at(1)=="--watch-context");
+    }
     QApplication app(argc,argv);
     app.setApplicationName("墨伴");
     Desk desk; desk.show();

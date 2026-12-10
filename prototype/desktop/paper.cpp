@@ -52,21 +52,25 @@ QRectF Paper::selectionBounds() const {
         result = result.united(pathFor(s).boundingRect().adjusted(-6,-6,6,6));
     return result;
 }
-QImage Paper::selectionImage() const {
-    const QRect crop = selectionBounds().toAlignedRect();
+QImage Paper::strokeImage(const QList<int> &ids) const {
+    QRectF bounds;
+    for (const auto &s : strokes) if (ids.contains(s.id))
+        bounds |= pathFor(s).boundingRect().adjusted(-6,-6,6,6);
+    const QRect crop = bounds.toAlignedRect();
     if (crop.isEmpty()) return {};
     QImage image(crop.size(), QImage::Format_ARGB32_Premultiplied);
     image.fill(Qt::white);
     QPainter painter(&image);
     painter.setRenderHint(QPainter::Antialiasing);
     painter.translate(-crop.topLeft());
-    for (const auto &s : strokes) if (selection.contains(s.id)) paintStroke(painter,s);
+    for (const auto &s : strokes) if (ids.contains(s.id)) paintStroke(painter,s);
     return image;
 }
 QJsonArray Paper::readStrokes(const QList<int> &ids) const {
     QJsonArray result;
+    const QSet<int> wanted(ids.cbegin(),ids.cend());
     for (const auto &s : strokes) {
-        if (!ids.contains(s.id)) continue;
+        if (!wanted.contains(s.id)) continue;
         QJsonArray samples;
         for (const auto &p : s.samples) {
             samples.append(QJsonObject{{"x",p.page.x()},{"y",p.page.y()},{"timeMs",qint64(p.time)},
@@ -106,12 +110,12 @@ void Paper::remember() {
 void Paper::undo() {
     if (down || past.isEmpty()) return;
     future.append(strokes); strokes=past.takeLast();
-    clearSelection(); update(); if (changed) changed();
+    clearSelection(); update(); if (inkChanged) inkChanged(); if (changed) changed();
 }
 void Paper::redo() {
     if (down || future.isEmpty()) return;
     past.append(strokes); strokes=future.takeLast();
-    clearSelection(); update(); if (changed) changed();
+    clearSelection(); update(); if (inkChanged) inkChanged(); if (changed) changed();
 }
 void Paper::eraseBetween(QPointF from, QPointF to) {
     QPainterPath motion(from);
@@ -139,6 +143,7 @@ void Paper::apply(QEvent::Type phase, QPointF pos, Sample sample, bool eraser) {
     pos.setX(qBound(r.left(),pos.x(),r.right()));
     pos.setY(qBound(r.top(),pos.y(),r.bottom()));
     sample.page={(pos.x()-r.left())/r.width(),(pos.y()-r.top())/r.height()};
+    const auto countBefore = strokes.size();
     if (gestureTool==Tool::Eraser) eraseBetween(lastPos,pos);
     else if (gestureTool==Tool::Lasso) lasso.append(pos);
     else strokes.last().samples.append(sample);
@@ -152,6 +157,8 @@ void Paper::apply(QEvent::Type phase, QPointF pos, Sample sample, bool eraser) {
             lasso.clear(); if (selected) selected();
         }
     }
+    if (inkChanged && (gestureTool==Tool::Pen || gestureTool==Tool::Marker || strokes.size()!=countBefore))
+        inkChanged();
     update(); if (changed) changed();
 }
 void Paper::mousePressEvent(QMouseEvent *e) {

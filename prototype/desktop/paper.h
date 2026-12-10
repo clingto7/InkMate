@@ -24,6 +24,7 @@ public:
     explicit Paper(QWidget *parent = nullptr);
     Tool tool = Tool::Pen;
     std::function<void()> changed;
+    std::function<void()> inkChanged;
     std::function<void()> selected;
     std::function<void(QPoint)> paletteRequested;
     QList<Stroke> strokes;
@@ -34,7 +35,10 @@ public:
     QRectF inkArea() const;
     QRectF selectionBounds() const;
     QJsonArray readStrokes(const QList<int> &ids) const;
-    QImage selectionImage() const;
+    QImage strokeImage(const QList<int> &ids) const;
+    int activeStrokeId() const {
+        return down && (gestureTool==Tool::Pen || gestureTool==Tool::Marker) ? strokes.last().id : 0;
+    }
     bool canUndo() const { return !past.isEmpty(); }
     bool canRedo() const { return !future.isEmpty(); }
 protected:
