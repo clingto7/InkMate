@@ -1,4 +1,5 @@
 #include "paper.h"
+#include "ocrpanel.h"
 
 // Desktop interaction prototype. Which arrangement keeps writing and margin discussion within reach?
 class Desk : public QMainWindow {
@@ -8,6 +9,7 @@ class Desk : public QMainWindow {
     QLabel *status = new QLabel;
     QWidget *discussion = new QWidget;
     QLabel *crop = new QLabel;
+    OcrPanel *ocr = new OcrPanel;
     QTextEdit *history = new QTextEdit;
     QLineEdit *question = new QLineEdit;
     QAction *undoAction;
@@ -40,7 +42,6 @@ class Desk : public QMainWindow {
     void showThread() {
         if (paper->selection.isEmpty()) return;
         discussion->show();
-        crop->setPixmap(QPixmap::fromImage(paper->selectionImage()).scaled(220,70,Qt::KeepAspectRatio,Qt::SmoothTransformation));
         updateThread(); question->setFocus();
     }
 protected:
@@ -112,7 +113,7 @@ public:
         chatHead->addWidget(new QLabel("选区讨论 · 本地演示")); chatHead->addStretch();
         auto close=new QPushButton("收起"); chatHead->addWidget(close); chat->addLayout(chatHead);
         connect(close,&QPushButton::clicked,discussion,&QWidget::hide);
-        chat->addWidget(crop); history->setReadOnly(true); chat->addWidget(history,1);
+        chat->addWidget(crop); chat->addWidget(ocr); history->setReadOnly(true); chat->addWidget(history,1);
         question->setPlaceholderText("对这处笔迹追问…"); chat->addWidget(question);
         auto send=new QPushButton("发送"); chat->addWidget(send);
         auto submit=[this]{
@@ -127,6 +128,10 @@ public:
         paper->changed=[this]{refresh();};
         paper->selected=[this]{
             discussion->hide(); question->clear();
+            const auto image = paper->selectionImage();
+            ocr->setImage(image);
+            if (!image.isNull())
+                crop->setPixmap(QPixmap::fromImage(image).scaled(220,70,Qt::KeepAspectRatio,Qt::SmoothTransformation));
             if (paper->selection.isEmpty()) note->hide();
             else {hint->setText(prompt()); note->show(); positionNote();}
         };
