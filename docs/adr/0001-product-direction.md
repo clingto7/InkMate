@@ -27,7 +27,9 @@ macOS is the first prototype platform, not a product lock-in. Windows is the fir
 
 Android is a later exploration. Although XPPen lists Android compatibility and OTG connection for the Deco 01 V3, Android's own input guidance warns that USB drawing-tablet input may not be delivered to ordinary apps on some devices. Validate the exact tablet, Android device, and app stack before treating Android as a supported handwriting-input platform.
 
-The current hardware candidate is **XPPen Deco 01 V3**. Its 10 × 6.25 inch active area is suitable for testing handwritten work; XPPen publishes a macOS driver, and OpenTabletDriver lists the model as supported. This is a candidate only; purchase and hands-on compatibility remain to be confirmed.
+On 2026-12-10 the team confirmed **XPPen Deco 01 V3** as the first prototype tablet. Its 10 × 6.25 inch active area is suitable for testing handwritten work; XPPen publishes a macOS driver, and OpenTabletDriver lists the model as supported. Start with the manufacturer driver on macOS and Windows. Pen events and mapping on each platform remain to be checked with the physical tablet.
+
+The first desktop interaction to prototype is an explicit lasso gesture that produces a one-sentence margin note. Choosing **问墨伴** on that note opens a discussion anchored to the same strokes. Ordinary pen marks, including handwritten circles, stay on the page as ink.
 
 ## Contest fit and risk
 
