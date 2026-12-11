@@ -63,8 +63,7 @@ int main(int argc, char **argv) {
     };
 
     QMenu *palette = nullptr;
-    for (auto *menu : desk.findChildren<QMenu *>())
-        if (!menu->actions().isEmpty() && menu->actions().first()->text() == "钢笔") palette = menu;
+    palette = desk.findChild<QMenu *>("tabletToolPalette");
     verify(palette != nullptr, "one reusable tool palette exists");
     int opens = 0;
     QObject::connect(palette, &QMenu::aboutToShow, [&] { ++opens; });
