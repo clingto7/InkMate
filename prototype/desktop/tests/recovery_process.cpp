@@ -7,10 +7,12 @@
 #include <QProcess>
 #include <QSaveFile>
 #include <QTemporaryDir>
+#include <cstdlib>
 
 static void check(bool value, const char *message) {
-    if (!value) qFatal("%s", message);
-    qInfo().noquote() << message;
+    std::fprintf(stderr, "%s: %s\n", value ? "PASS" : "FAIL", message);
+    std::fflush(stderr);
+    if (!value) std::exit(EXIT_FAILURE);
 }
 
 static void writeStroke(Paper *paper, qreal x, qreal y) {
@@ -210,8 +212,7 @@ int main(int argc, char **argv) {
     writer.setProgram(QCoreApplication::applicationFilePath());
     writer.setArguments({"--writer", savedPath});
     writer.start();
-    check(writer.waitForStarted() && writer.waitForReadyRead(15000), "writer process starts in an isolated profile");
-    while (!writer.canReadLine() && writer.waitForReadyRead(15000)) {}
+    check(writer.waitForStarted(), "writer process starts in an isolated profile");
     QByteArray writerOutput;
     QElapsedTimer readyDeadline; readyDeadline.start();
     while (!writerOutput.contains("WRITER_READY") && readyDeadline.elapsed() < 20000 && writer.state() != QProcess::NotRunning) {
@@ -246,6 +247,7 @@ int main(int argc, char **argv) {
     check(savedAfterInterruption.open(QIODevice::ReadOnly), "previously saved notebook remains available after interrupted replacement");
     QJsonParseError savedParse;
     const auto savedDocument = QJsonDocument::fromJson(savedAfterInterruption.readAll(), &savedParse);
+    savedAfterInterruption.close();
     auto savedNotebook = Notebook::fromJson(savedDocument.object());
     check(savedParse.error == QJsonParseError::NoError && savedNotebook && savedNotebook->pages.size() == 2,
           "atomic interrupted save leaves the prior portable notebook readable");
