@@ -121,6 +121,7 @@ jobs:
           shasum -a 256 "$dmg" | tee "$RUNNER_TEMP/dmg-sha256.txt"
           mkdir -p "$RUNNER_TEMP/dmg" "$RUNNER_TEMP/private-home/Applications"
           chmod 700 "$RUNNER_TEMP/private-home"
+          cd "$RUNNER_TEMP/private-home"
           app="$RUNNER_TEMP/private-home/Applications/InkMatePrototype.app"
           executable="$app/Contents/MacOS/InkMatePrototype"
           expected_short_commit="${EXPECTED_COMMIT:0:12}"
