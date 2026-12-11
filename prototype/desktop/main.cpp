@@ -10,9 +10,11 @@
 #include <QScrollArea>
 #include <QUuid>
 #include <QStandardPaths>
+#include <QSettings>
 #include "buildmetadata.h"
 #include "viewtransform.h"
 #include "privatepython.h"
+#include "classroomverification.h"
 
 #include <cstdio>
 #include <algorithm>
@@ -673,6 +675,7 @@ public:
         QAction *insertPage=documentMenu->addAction("在当前页后插入空白页");
         QAction *save=documentMenu->addAction("保存笔记…");
         QAction *exportPdfAction=documentMenu->addAction("导出批注 PDF…");
+        exportPdfAction->setObjectName("exportPdf");
         QAction *open=documentMenu->addAction("打开笔记…");
         auto *viewMenu=menuBar()->addMenu("视图");
         QAction *fitAction=viewMenu->addAction("适合页面"); fitAction->setShortcut(QKeySequence("Ctrl+0")); fitAction->setObjectName("fitPage");
@@ -976,14 +979,22 @@ static int verifyClassroomNotebook(QApplication &app, Desk &desk, const QString 
     if(first->paperStyle!="blank" || second->paperStyle!="grid" || second->gridSpacing!=6.5 ||
        first->strokes.size()!=1 || second->strokes.size()!=1 || second->strokes.first().tool!=Tool::Pen)
         return finish(false,"reopen did not restore paper settings and per-stroke ink");
+    delete subscriber;
+    subscriber=subscribe();
+    if(!subscriber->waitForConnected(3000)) return finish(false,"fresh local context subscription failed after reopening");
     QJsonObject latest; QElapsedTimer ocrWait; ocrWait.start();
     while(ocrWait.elapsed()<30000) {
         app.processEvents(); while(subscriber->canReadLine()) latest=QJsonDocument::fromJson(subscriber->readLine()).object();
         const auto ocr=latest.value("ocr").toObject(); const auto lines=ocr.value("lines").toArray();
-        if(latest.value("strokes").toArray().size()==1 && ocr.value("status")=="current" && !lines.isEmpty() &&
+        const auto snapshotStrokes=latest.value("strokes").toArray();
+        const bool activeReopenedPage=snapshotStrokes.size()==first->strokes.size() &&
+            !snapshotStrokes.isEmpty() && snapshotStrokes.first().toObject().value("id").toInt()==first->strokes.first().id;
+        if(activeReopenedPage && ocr.value("revision").toInt()==latest.value("revision").toInt() &&
+           ocr.value("status")=="current" && !lines.isEmpty() &&
            !lines.first().toObject().value("text").toString().trimmed().isEmpty()) {
             evidence.insert("ocrStatus",ocr.value("status")); evidence.insert("ocrText",lines.first().toObject().value("text"));
-            evidence.insert("ocrRevision",ocr.value("revision")); evidence.insert("canvasRevision",latest.value("revision")); break;
+            evidence.insert("ocrRevision",ocr.value("revision")); evidence.insert("canvasRevision",latest.value("revision"));
+            evidence.insert("activeReopenedPage",true); break;
         }
         if(ocr.value("status")=="error") return finish(false,ocr.value("error").toString());
         QThread::msleep(10);
@@ -998,7 +1009,10 @@ static int verifyClassroomNotebook(QApplication &app, Desk &desk, const QString 
 int main(int argc,char **argv) {
     const bool verify=argc>=2 && QByteArray(argv[1])=="--verify-offline-ocr";
     const bool classroom=argc>=2 && QByteArray(argv[1])=="--verify-classroom-notebook";
+    const bool verifyLecture=argc>=2 && QByteArray(argv[1])=="--verify-classroom-lecture";
     const bool smokeUi=argc>=2 && QByteArray(argv[1])=="--smoke-ui";
+    if(verify || classroom || verifyLecture)
+        QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     if (argc >= 2 && QByteArray(argv[1]) == "--build-info") {
         const auto metadata = BuildMetadata::current();
         std::printf("%s\n", metadata.displayText().c_str());
@@ -1028,9 +1042,25 @@ int main(int argc,char **argv) {
         qputenv("INKMATE_RECOVERY_DIR",verificationRoot->filePath("recovery").toLocal8Bit());
         qputenv("XDG_CACHE_HOME",verificationRoot->filePath("cache").toLocal8Bit());
     }
+    if(verifyLecture) {
+        if(argc<4) {
+            std::puts("{\"mode\":\"installed-app-classroom-lecture\",\"ok\":false,\"message\":\"Usage: --verify-classroom-lecture INPUT.inkmate SCRATCH_DIRECTORY\"}");
+            return 2;
+        }
+        const QString verificationScratch=QFileInfo(QString::fromLocal8Bit(argv[3])).absoluteFilePath();
+        const QString settingsDirectory=QDir(verificationScratch).filePath("settings");
+        QDir().mkpath(settingsDirectory);
+        QDir().mkpath(QDir(verificationScratch).filePath("recovery"));
+        QDir().mkpath(QDir(verificationScratch).filePath("cache"));
+        qputenv("INKMATE_RECOVERY_DIR",QDir(verificationScratch).filePath("recovery").toLocal8Bit());
+        qputenv("XDG_CACHE_HOME",QDir(verificationScratch).filePath("cache").toLocal8Bit());
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,settingsDirectory);
+    }
     Desk desk; desk.show();
     if(verify) { app.processEvents(); return verifyOfflineOcr(app,desk); }
     if(classroom) { app.processEvents(); return verifyClassroomNotebook(app,desk,verificationRoot->path()); }
+    if(verifyLecture) { app.processEvents(); return verifyClassroomLecture(app,desk,app.arguments()); }
     if(smokeUi) {
         app.processEvents();
         return 0;
