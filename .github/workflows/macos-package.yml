@@ -1,0 +1,79 @@
+name: macOS Apple Silicon package
+
+on:
+  push:
+    branches:
+      - 'ticket/4-mac'
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  package-arm64:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: 6.8.3
+          host: mac
+          target: desktop
+          install-deps: false
+      - uses: astral-sh/setup-uv@v5
+      - name: Select preview version
+        shell: bash
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="0.1.0-preview+${GITHUB_SHA:0:12}"
+          fi
+          echo "INKMATE_BUILD_VERSION=$version" >> "$GITHUB_ENV"
+          echo "INKMATE_BUILD_CHANNEL=preview" >> "$GITHUB_ENV"
+      - name: Build Qt application
+        run: |
+          cmake -S prototype/desktop -B build/macos-package -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DINKMATE_BUILD_CHANNEL=preview -DINKMATE_BUILD_VERSION="$INKMATE_BUILD_VERSION"
+          cmake --build build/macos-package --config Release
+          cmake --install build/macos-package --config Release --prefix "$PWD/staging"
+          mkdir -p staging/InkMatePrototype.app/Contents/Resources/ocr-runtime
+      - name: Provision relocatable CPython and locked OCR runtime
+        shell: bash
+        run: |
+          runtime="$PWD/staging/InkMatePrototype.app/Contents/Resources/ocr-runtime"
+          mkdir -p "$runtime"
+          export UV_PYTHON_INSTALL_DIR="$runtime"
+          uv python install 3.11.14 --install-dir "$runtime"
+          python="$(uv python find --managed-python 3.11.14)"
+          case "$python" in "$runtime"/*) ;; *) echo "uv selected Python outside package runtime: $python" >&2; exit 1 ;; esac
+          mkdir -p "$runtime/bin"
+          python_relative="$(python3 -c 'import os,sys; print(os.path.relpath(sys.argv[1],sys.argv[2]))' "$python" "$runtime/bin")"
+          ln -s "$python_relative" "$runtime/bin/python3"
+          uv pip install --target "$runtime/site-packages" --python "$python" --require-hashes --requirement "$PWD/prototype/desktop/requirements-macos-arm64.lock"
+          PYTHONPATH="$runtime/site-packages" "$python" -c 'import pypdfium2; from pypdfium2 import raw; assert raw.FPDF_InitLibrary'
+          HOME="$runtime/home" PYTHONPATH="$runtime/site-packages" "$python" -c 'from rapidocr import RapidOCR; RapidOCR()'
+          test -d "$runtime/site-packages/rapidocr/models"
+          test -n "$(find "$runtime/site-packages/rapidocr/models" -type f -size +0c -print -quit)"
+          cat > "$runtime/verify-runtime.txt" <<EOF
+          python=3.11.14
+          rapidocr=3.10.1
+          onnxruntime=1.32.0
+          architecture=arm64
+          EOF
+      - name: Verify installed packaged bundle offline
+        shell: bash
+        run: |
+          hdiutil create -volname InkMate -srcfolder staging -ov -format UDZO "inkmate-macos-arm64-${INKMATE_BUILD_VERSION}.dmg"
+          hdiutil attach "inkmate-macos-arm64-${INKMATE_BUILD_VERSION}.dmg" -nobrowse -mountpoint "$RUNNER_TEMP/inkmate-dmg"
+          trap 'hdiutil detach "$RUNNER_TEMP/inkmate-dmg" -quiet || true' EXIT
+          app="$RUNNER_TEMP/inkmate-dmg/InkMatePrototype.app/Contents/MacOS/InkMatePrototype"
+          mkdir -p "$RUNNER_TEMP/clean-home"
+          env -i HOME="$RUNNER_TEMP/clean-home" PATH=/usr/bin:/bin sandbox-exec -p '(version 1) (deny network-outbound (remote ip)) (deny network-inbound (local ip)) (allow default)' "$app" --verify-offline-ocr > "$RUNNER_TEMP/offline-ocr-evidence.json"
+          cat "$RUNNER_TEMP/offline-ocr-evidence.json"
+          jq -e '.ok == true and (.transcription | type == "string" and length > 0)' "$RUNNER_TEMP/offline-ocr-evidence.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: inkmate-macos-arm64-${{ env.INKMATE_BUILD_VERSION }}
+          path: inkmate-macos-arm64-${{ env.INKMATE_BUILD_VERSION }}.dmg
+          if-no-files-found: error
+          retention-days: 14

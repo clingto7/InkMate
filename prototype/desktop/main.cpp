@@ -6,6 +6,7 @@
 #include "buildmetadata.h"
 
 #include <cstdio>
+#include <QElapsedTimer>
 
 static QString shortcutSettingKey(const QAction *action) {
     return "shortcuts/" + action->objectName();
@@ -391,7 +392,76 @@ public:
     }
 };
 
+static int verifyOfflineOcr(QApplication &app, Desk &desk) {
+    Paper *paper=nullptr;
+    for(auto *widget:desk.findChildren<QWidget*>()) if((paper=dynamic_cast<Paper*>(widget))) break;
+    QJsonObject evidence{{"mode","installed-app-offline-ocr"},{"input","mouse"},{"window","normal"}};
+    auto finish=[&](bool ok,const QString &message,const QString &text=QString()) {
+        evidence.insert("ok",ok); evidence.insert("message",message);
+        evidence.insert("transcription",text);
+        const auto metadata=BuildMetadata::current();
+        evidence.insert("version",QString::fromStdString(metadata.version));
+        evidence.insert("commit",QString::fromStdString(metadata.commit));
+        std::puts(QJsonDocument(evidence).toJson(QJsonDocument::Compact).constData());
+        return ok ? 0 : 1;
+    };
+    if(!paper) return finish(false,"writing canvas not found");
+    bool scratchStarted=false;
+    for(auto *action:desk.findChildren<QAction*>()) if(action->text()=="新建笔记") {
+        action->trigger(); scratchStarted=true; break;
+    }
+    if(!scratchStarted) return finish(false,"scratch notebook action not found");
+    QLocalSocket subscription;
+    subscription.connectToServer("inkmate-context-"+QString::number(QCoreApplication::applicationPid()),QIODevice::ReadOnly);
+    if(!subscription.waitForConnected(3000)) return finish(false,"local context IPC connection failed");
+    QJsonObject latest;
+    auto read=[&]{
+        app.processEvents();
+        while(subscription.canReadLine()) latest=QJsonDocument::fromJson(subscription.readLine()).object();
+    };
+    auto point=[&](QPointF n){const auto r=paper->inkArea();return QPointF(r.left()+n.x()*r.width(),r.top()+n.y()*r.height());};
+    const auto path=QList<QPointF>{{.24,.30},{.63,.30},{.30,.30},{.30,.47},{.56,.47},{.30,.47},{.30,.65},{.63,.65}};
+    auto release=[&]{const auto at=point(path.last());QMouseEvent up(QEvent::MouseButtonRelease,at,paper->mapToGlobal(at.toPoint()),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(paper,&up);};
+    const auto start=point(path.first());
+    QMouseEvent press(QEvent::MouseButtonPress,start,paper->mapToGlobal(start.toPoint()),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+    QApplication::sendEvent(paper,&press);
+    QElapsedTimer inputClock; inputClock.start();
+    for(qsizetype i=1;i<path.size();++i) {
+        const auto at=point(path[i]);
+        QMouseEvent move(QEvent::MouseMove,at,paper->mapToGlobal(at.toPoint()),Qt::NoButton,Qt::LeftButton,Qt::NoModifier);
+        QApplication::sendEvent(paper,&move);
+        const auto until=inputClock.elapsed()+110;
+        while(inputClock.elapsed()<until) { read(); QThread::msleep(5); }
+    }
+    QString transcript;
+    QElapsedTimer wait; wait.start();
+    while(wait.elapsed()<60000) {
+        read();
+        const auto ocr=latest.value("ocr").toObject();
+        if(ocr.value("status").toString()=="error") {
+            release();
+            return finish(false,ocr.value("error").toString());
+        }
+        const auto snapshot=latest;
+        const auto lines=snapshot.value("ocr").toObject().value("lines").toArray();
+        for(const auto &row:lines) {
+            const auto candidate=row.toObject().value("text").toString().trimmed();
+            if(!candidate.isEmpty() && snapshot.value("activeStrokeId").toInt()>0) transcript=candidate;
+        }
+        if(!transcript.isEmpty()) break;
+        QThread::msleep(10);
+    }
+    if(transcript.isEmpty()) {
+        release();
+        return finish(false,"no nonempty OCR transcription arrived during writing");
+    }
+    evidence.insert("activeStrokeObserved",true);
+    release();
+    return finish(true,"local OCR updated during an unfinished stroke",transcript);
+}
+
 int main(int argc,char **argv) {
+    const bool verify=argc>=2 && QByteArray(argv[1])=="--verify-offline-ocr";
     if (argc >= 2 && QByteArray(argv[1]) == "--build-info") {
         const auto metadata = BuildMetadata::current();
         std::printf("%s\n", metadata.displayText().c_str());
@@ -405,6 +475,7 @@ int main(int argc,char **argv) {
     app.setOrganizationName("InkMate");
     app.setApplicationName("墨伴");
     Desk desk; desk.show();
+    if(verify) { app.processEvents(); return verifyOfflineOcr(app,desk); }
     if (argc >= 2 && QByteArray(argv[1]) == "--smoke-ui") {
         app.processEvents();
         return 0;
