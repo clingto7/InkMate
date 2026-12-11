@@ -2,6 +2,24 @@
 
 在本机用 Qt 6 构建并运行 `./run.command`。OCR 进程使用 RapidOCR 和 ONNX Runtime；PDF 导入与渲染使用随桌面私有 Python 运行时提供的 `pypdfium2==5.15.2`。可用 `uv venv --python 3.11 .venv` 和 `uv pip install --python .venv rapidocr==3.10.1 onnxruntime==1.32.0 pypdfium2==5.15.2` 准备独立环境。配置 CMake 时传入 `-DINKMATE_OCR_PYTHON=/absolute/path/to/python`，或启动应用时设置同名环境变量。
 
+## 图标候选资源
+
+`classroom-trial.html` 中的三个 SVG 是未定稿候选。用作者 Mac 上已有的 `rsvg-convert` 对每个候选实际生成一套平台资源到临时目录；此预览不改变仓库中的图标资产：
+
+```sh
+python3 tools/prepare_icons.py --source prototype/desktop/classroom-trial.html --output /tmp/inkmate-icon-trial
+```
+
+每个候选目录含可编辑的 `InkMate.svg`、macOS `InkMate.icns`、Windows `InkMate.ico`、Ubuntu hicolor SVG/PNG（16、32、48、64、128、256、512、1024 px）。ICNS 含 16–1024 px 表示；ICO 含 16–256 px 表示。只有测试者选定方向后，才在作者 Mac 上把该候选生成到 `prototype/desktop/icons/` 并将整套 SVG/PNG/ICO/ICNS 资产检入仓库，例如：
+
+```sh
+python3 tools/prepare_icons.py --source prototype/desktop/classroom-trial.html --candidate "$SELECTED_ICON_CANDIDATE" --output prototype/desktop/icons
+```
+
+此目录出现完整资产后，CMake 和现有平台包流程会自动消费它：ICNS 进入 macOS app bundle，ICO 嵌入 Windows EXE，hicolor 随 Ubuntu DEB 安装，PNG 设置 Qt 窗口图标。目标平台构建只读取预生成资产，不需要 SVG 栅格工具。目录不存在时不选择候选，现有打包流程继续使用原有资源或系统默认窗口图标。
+
+这条生成链不记录选择，也不改变课堂试用页；Dock、Windows 任务栏和 Ubuntu 应用列表的实际小尺寸观感仍需在目标桌面检查。
+
 从「笔记」菜单导入 PDF 后，每页按 PDFium 提供的有效裁切框和旋转方向建立笔记页。`.inkmate` v2 文件内含完整 PDF 字节、SHA-256 校验、逐页来源索引及可编辑归一化笔迹；v1 独立笔记仍可打开并在保存时升级到 v2。页面底图由工作进程压成 PNG，最长边不超过 2048 像素，画布按需解码并用 96 MiB 像素缓存。
 
 ## 回归基线

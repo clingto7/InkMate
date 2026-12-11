@@ -110,6 +110,13 @@ jobs:
           package="$PWD/debroot"
           mkdir -p "$package/DEBIAN" "$package/usr/lib/inkmate" "$package/usr/bin" "$package/usr/share/applications" "$package/usr/share/icons/hicolor/scalable/apps"
           cp -a staging/. "$package/usr/lib/inkmate/"
+          if [ -d staging/share/icons/hicolor ]; then
+            cp -a staging/share/icons/hicolor/. "$package/usr/share/icons/hicolor/"
+          else
+          cat > "$package/usr/share/icons/hicolor/scalable/apps/inkmate.svg" <<'ICON'
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect x="4" y="4" width="56" height="56" rx="13" fill="#275b4d"/><path d="M18 45 45 18l4 4-27 27-7 2z" fill="#fffdf8"/><path d="M18 47 17 42l5 5z" fill="#d8a85f"/></svg>
+          ICON
+          fi
           cat > "$package/usr/share/applications/inkmate.desktop" <<'DESKTOP'
           [Desktop Entry]
           Type=Application
@@ -121,9 +128,6 @@ jobs:
           Terminal=false
           Categories=Education;Office;
           DESKTOP
-          cat > "$package/usr/share/icons/hicolor/scalable/apps/inkmate.svg" <<'ICON'
-          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect x="4" y="4" width="56" height="56" rx="13" fill="#275b4d"/><path d="M18 45 45 18l4 4-27 27-7 2z" fill="#fffdf8"/><path d="M18 47 17 42l5 5z" fill="#d8a85f"/></svg>
-          ICON
           cat > "$package/DEBIAN/control" <<CONTROL
           Package: inkmate-preview
           Version: ${INKMATE_BUILD_VERSION}
