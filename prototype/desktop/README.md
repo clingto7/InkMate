@@ -2,6 +2,22 @@
 
 在本机用 Qt 6 构建并运行 `./run.command`。OCR 进程使用 RapidOCR 和 ONNX Runtime。可用 `uv venv --python 3.11 .venv` 和 `uv pip install --python .venv rapidocr==3.10.1 onnxruntime==1.32.0` 准备独立环境。配置 CMake 时传入 `-DINKMATE_OCR_PYTHON=/absolute/path/to/python`，或启动应用时设置同名环境变量。
 
+## 回归基线
+
+在已安装 Qt 6、CMake 和本地 RapidOCR/ONNX Runtime 的检出中运行：
+
+```sh
+./tools/test-desktop.command
+```
+
+脚本在 `build/desktop-regression` 中构建并运行独立的无窗口回归会话，不会连接或修改其他 InkMate 会话。测试通过 UI 输入及应用公开的本地 JSONL 订阅检查侧键菜单、落笔与擦改、撤销重做、圈选讨论和真实 OCR 更新。OCR 会调用本机解释器；如不在 `PATH` 中，可这样指定：
+
+```sh
+INKMATE_OCR_PYTHON=/path/to/python ./tools/test-desktop.command
+```
+
+需要时可用 `INKMATE_BUILD_DIR` 指定独立构建目录。首次运行须准备 `rapidocr==3.10.1` 和 `onnxruntime==1.32.0`；该回归命令不会下载模型或安装依赖。
+
 ## 在 macOS 切换 Deco 01 V3 驱动
 
 在 Finder 中双击 [tablet-driver.command](../../tools/tablet-driver.command)，输入 `1` 切到 XPPen，输入 `2` 切到 OpenTabletDriver。在仓库根目录也可以运行以下命令。
