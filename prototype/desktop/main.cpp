@@ -1,5 +1,8 @@
 #include "paper.h"
 #include "livecontext.h"
+#include "buildmetadata.h"
+
+#include <cstdio>
 
 // Desktop interaction prototype. Which arrangement keeps writing and margin discussion within reach?
 class Desk : public QMainWindow {
@@ -103,6 +106,10 @@ public:
         auto body=new QHBoxLayout; body->setSpacing(12); column->addLayout(body,1); body->addWidget(paper,1);
         status->setToolTip("Agent 会话 PID  "+QString::number(QCoreApplication::applicationPid()));
         status->setObjectName("status"); column->addWidget(status);
+        auto buildInfo = new QLabel(QString::fromStdString(BuildMetadata::current().displayText()));
+        buildInfo->setObjectName("buildInfo");
+        buildInfo->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        column->addWidget(buildInfo);
 
         note->setObjectName("note"); note->setFixedWidth(150);
         auto margin=new QVBoxLayout(note);
@@ -144,6 +151,11 @@ public:
 };
 
 int main(int argc,char **argv) {
+    if (argc >= 2 && QByteArray(argv[1]) == "--build-info") {
+        const auto metadata = BuildMetadata::current();
+        std::printf("%s\n", metadata.displayText().c_str());
+        return 0;
+    }
     if (argc >= 2 && (QByteArray(argv[1])=="--read-context" || QByteArray(argv[1])=="--watch-context")) {
         QCoreApplication cli(argc,argv);
         return readAgentContext(cli.arguments().value(2),cli.arguments().at(1)=="--watch-context");
@@ -151,5 +163,9 @@ int main(int argc,char **argv) {
     QApplication app(argc,argv);
     app.setApplicationName("墨伴");
     Desk desk; desk.show();
+    if (argc >= 2 && QByteArray(argv[1]) == "--smoke-ui") {
+        app.processEvents();
+        return 0;
+    }
     return app.exec();
 }

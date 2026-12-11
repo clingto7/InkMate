@@ -1,0 +1,125 @@
+name: Desktop CI
+
+on:
+  # Branch pushes only: version tags remain a separate release entry point.
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: ["**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: ${{ matrix.platform }} build and regression
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos
+            runner: macos-15
+            qt-host: mac
+            qt-dependencies: false
+          - platform: windows
+            runner: windows-2022
+            qt-host: windows
+            qt-dependencies: false
+          - platform: ubuntu
+            runner: ubuntu-22.04
+            qt-host: linux
+            qt-dependencies: true
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Qt 6.8.3
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: 6.8.3
+          host: ${{ matrix.qt-host }}
+          target: desktop
+          install-deps: ${{ matrix.qt-dependencies }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - uses: astral-sh/setup-uv@v5
+
+      - name: Install pinned OCR test dependencies
+        shell: bash
+        run: uv pip install --system rapidocr==3.10.1 onnxruntime==1.32.0
+
+      - name: Build and run regression suite
+        shell: bash
+        env:
+          INKMATE_BUILD_DIR: build/desktop-ci
+          INKMATE_OCR_PYTHON: python
+        run: bash tools/test-desktop.command
+
+      - name: Stage launchable Qt application and build metadata
+        shell: bash
+        run: |
+          cmake --install build/desktop-ci --config Release --prefix "$PWD/staging"
+          test -f staging/build-info.txt
+          qt_root="$QT_ROOT_DIR"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            qt_root="$(cygpath -u "$QT_ROOT_DIR")"
+          fi
+          case "$RUNNER_OS" in
+            macOS)
+              cp "$qt_root/plugins/platforms/libqoffscreen.dylib" staging/InkMatePrototype.app/Contents/PlugIns/platforms/
+              test -d staging/InkMatePrototype.app/Contents/Frameworks
+              find staging/InkMatePrototype.app/Contents/Frameworks -name 'QtWidgets.framework' -print -quit | grep -q .
+              find staging/InkMatePrototype.app/Contents/PlugIns/platforms -name 'libqcocoa.dylib' -print -quit | grep -q .
+              find staging/InkMatePrototype.app/Contents/PlugIns/platforms -name 'libqoffscreen.dylib' -print -quit | grep -q .
+              app=staging/InkMatePrototype.app/Contents/MacOS/InkMatePrototype
+              ;;
+            Windows)
+              cp "$qt_root/plugins/platforms/qoffscreen.dll" staging/bin/platforms/
+              test -f staging/bin/Qt6Widgets.dll
+              test -f staging/bin/platforms/qwindows.dll
+              test -f staging/bin/platforms/qoffscreen.dll
+              app=staging/bin/InkMatePrototype.exe
+              ;;
+            Linux)
+              mkdir -p staging/share/qt/plugins/platforms
+              cp "$qt_root/plugins/platforms/libqoffscreen.so" staging/share/qt/plugins/platforms/
+              find staging -name 'libQt6Widgets.so*' -print -quit | grep -q .
+              find staging -path '*/platforms/libqxcb.so' -print -quit | grep -q .
+              test -f staging/share/qt/plugins/platforms/libqoffscreen.so
+              app=staging/bin/InkMatePrototype
+              ;;
+          esac
+
+          version="$(sed -n 's/^version=//p' staging/build-info.txt)"
+          commit="$(sed -n 's/^commit=//p' staging/build-info.txt)"
+          channel="$(sed -n 's/^channel=//p' staging/build-info.txt)"
+          test "$commit" = "$GITHUB_SHA"
+          expected="InkMate $version | $channel | commit ${commit:0:12}"
+          actual="$("$app" --build-info)"
+          test "$actual" = "$expected"
+          QT_QPA_PLATFORM=offscreen "$app" --smoke-ui
+
+      - name: Archive launchable build
+        shell: bash
+        run: |
+          artifact="inkmate-development-${{ matrix.platform }}-${GITHUB_SHA}"
+          case "$RUNNER_OS" in
+            macOS) ditto -c -k --sequesterRsrc --keepParent staging "$artifact.zip" ;;
+            Linux) tar -czf "$artifact.tar.gz" staging ;;
+            Windows) cmake -E tar cf "$artifact.zip" --format=zip staging ;;
+          esac
+
+      - name: Upload traceable development build
+        uses: actions/upload-artifact@v4
+        with:
+          name: inkmate-development-${{ matrix.platform }}-${{ github.sha }}
+          path: inkmate-development-${{ matrix.platform }}-${{ github.sha }}.*
+          if-no-files-found: error
+          retention-days: 14
