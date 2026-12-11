@@ -260,7 +260,9 @@ jobs:
             echo
             echo "### Device input"
             echo
-            echo "These tag-specific hosted checks use simulated input and do not test a physical tablet. Prototype-era observed Mac handwriting with the XPPen Deco 01 V3 is recorded in [ADR-0002](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_SHA}/docs/adr/0002-desktop-input.md); it is not tag-specific hardware validation. No tag-specific physical-device result is claimed."
+            echo "Mac classroom trial with XPPen Deco 01 V3: pressure changes line width, loops stay continuous, strokes can enter from outside the paper, and the side-button menu opens once per press. Erasing, undo/redo and the first stroke after switching tools were also checked. See [trial builds and results](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_SHA}/docs/adr/0002-desktop-input.md). The five tag-specific package checks use simulated input."
+            echo
+            echo "The classroom toolbar defaults to the top. Custom application icon design was deferred after the trial."
             echo
             echo "Detailed runtime and support notes: [release readiness](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_SHA}/docs/packaging/release-readiness.md)."
             echo
