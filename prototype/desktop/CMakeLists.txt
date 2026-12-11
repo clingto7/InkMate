@@ -1,10 +1,50 @@
 cmake_minimum_required(VERSION 3.21)
-project(InkMatePrototype LANGUAGES CXX)
+project(InkMatePrototype VERSION 0.1.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 find_package(Qt6 REQUIRED COMPONENTS Widgets Network)
+execute_process(
+    COMMAND git rev-parse HEAD
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../.."
+    OUTPUT_VARIABLE INKMATE_BUILD_COMMIT_FULL
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_QUIET
+)
+execute_process(
+    COMMAND git rev-parse --short=12 HEAD
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../.."
+    OUTPUT_VARIABLE INKMATE_BUILD_COMMIT
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_QUIET
+)
+if(NOT INKMATE_BUILD_COMMIT)
+    set(INKMATE_BUILD_COMMIT "unknown")
+endif()
+if(NOT INKMATE_BUILD_COMMIT_FULL)
+    set(INKMATE_BUILD_COMMIT_FULL "unknown")
+endif()
+set(INKMATE_BUILD_VERSION "${PROJECT_VERSION}-dev" CACHE STRING "InkMate build version")
+set(INKMATE_BUILD_CHANNEL "development" CACHE STRING "InkMate build channel")
+file(WRITE "${CMAKE_BINARY_DIR}/build-info.txt"
+    "version=${INKMATE_BUILD_VERSION}\ncommit=${INKMATE_BUILD_COMMIT_FULL}\nchannel=${INKMATE_BUILD_CHANNEL}\n"
+)
+
+add_library(InkMateBuildMetadata STATIC buildmetadata.cpp)
+target_include_directories(InkMateBuildMetadata PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_definitions(InkMateBuildMetadata PRIVATE
+    INKMATE_BUILD_VERSION="${INKMATE_BUILD_VERSION}"
+    INKMATE_BUILD_COMMIT="${INKMATE_BUILD_COMMIT}"
+    INKMATE_BUILD_CHANNEL="${INKMATE_BUILD_CHANNEL}"
+)
+
 add_executable(InkMatePrototype MACOSX_BUNDLE WIN32 main.cpp paper.cpp livecontext.cpp)
 target_link_libraries(InkMatePrototype PRIVATE Qt6::Widgets Qt6::Network)
+target_link_libraries(InkMatePrototype PRIVATE InkMateBuildMetadata)
 set_target_properties(InkMatePrototype PROPERTIES MACOSX_BUNDLE_BUNDLE_NAME "墨伴")
+if(APPLE)
+    set_target_properties(InkMatePrototype PROPERTIES INSTALL_RPATH "@executable_path/../Frameworks")
+elseif(UNIX)
+    set_target_properties(InkMatePrototype PROPERTIES INSTALL_RPATH "$ORIGIN/../lib")
+endif()
 
 set(INKMATE_OCR_PYTHON "python3" CACHE STRING "Python interpreter with rapidocr and onnxruntime")
 target_compile_definitions(InkMatePrototype PRIVATE OCR_PYTHON="${INKMATE_OCR_PYTHON}")
@@ -14,16 +54,32 @@ include(CTest)
 if(BUILD_TESTING)
     find_package(Qt6 REQUIRED COMPONENTS Test)
     add_executable(InkMateRegression tests/regression.cpp paper.cpp livecontext.cpp)
-    target_link_libraries(InkMateRegression PRIVATE Qt6::Widgets Qt6::Network Qt6::Test)
+    target_link_libraries(InkMateRegression PRIVATE Qt6::Widgets Qt6::Network Qt6::Test InkMateBuildMetadata)
     target_compile_definitions(InkMateRegression PRIVATE OCR_PYTHON="${INKMATE_OCR_PYTHON}")
     qt_add_resources(InkMateRegression ocr_worker PREFIX "/inkmate" FILES ocr.py)
     add_test(NAME desktop-regression COMMAND InkMateRegression)
     set_tests_properties(desktop-regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+    add_executable(InkMateBuildMetadataTest tests/buildmetadata.cpp)
+    target_link_libraries(InkMateBuildMetadataTest PRIVATE InkMateBuildMetadata)
+    add_test(NAME build-metadata COMMAND InkMateBuildMetadataTest)
+
     add_executable(InkMateShortcutsRegression tests/shortcuts.cpp paper.cpp livecontext.cpp)
-    target_link_libraries(InkMateShortcutsRegression PRIVATE Qt6::Widgets Qt6::Network Qt6::Test)
+    target_link_libraries(InkMateShortcutsRegression PRIVATE Qt6::Widgets Qt6::Network Qt6::Test InkMateBuildMetadata)
     target_compile_definitions(InkMateShortcutsRegression PRIVATE OCR_PYTHON="${INKMATE_OCR_PYTHON}")
     qt_add_resources(InkMateShortcutsRegression ocr_worker PREFIX "/inkmate" FILES ocr.py)
     add_test(NAME desktop-shortcuts-regression COMMAND InkMateShortcutsRegression)
     set_tests_properties(desktop-shortcuts-regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
+
+install(TARGETS InkMatePrototype
+    BUNDLE DESTINATION .
+    RUNTIME DESTINATION bin
+)
+install(FILES "${CMAKE_BINARY_DIR}/build-info.txt" DESTINATION .)
+qt_generate_deploy_app_script(
+    TARGET InkMatePrototype
+    OUTPUT_SCRIPT INKMATE_DEPLOY_SCRIPT
+    NO_TRANSLATIONS
+)
+install(SCRIPT "${INKMATE_DEPLOY_SCRIPT}")
