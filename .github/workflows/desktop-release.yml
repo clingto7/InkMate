@@ -1,0 +1,109 @@
+name: Desktop preview release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    uses: ./.github/workflows/macos-package.yml
+    permissions:
+      contents: read
+  windows:
+    uses: ./.github/workflows/package-windows.yml
+    permissions:
+      actions: read
+      contents: read
+  ubuntu:
+    uses: ./.github/workflows/ubuntu-packages.yml
+    permissions:
+      contents: read
+
+  publish:
+    needs: [macos, windows, ubuntu]
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Derive version from tag
+        id: version
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF_NAME" != v* ]]; then echo "Expected a v-prefixed release tag" >&2; exit 1; fi
+          version="${GITHUB_REF_NAME#v}"
+          if [[ -z "$version" ]]; then echo "Tag version is empty" >&2; exit 1; fi
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: inkmate-macos-arm64-${{ steps.version.outputs.value }}
+          path: release-input/inkmate-macos-arm64-${{ steps.version.outputs.value }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: inkmate-windows-x64-${{ github.sha }}
+          path: release-input/inkmate-windows-x64-${{ steps.version.outputs.value }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: inkmate-windows-arm64-${{ github.sha }}
+          path: release-input/inkmate-windows-arm64-${{ steps.version.outputs.value }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: inkmate-ubuntu-x64-${{ github.sha }}
+          path: release-input/inkmate-ubuntu-x64-${{ steps.version.outputs.value }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: inkmate-ubuntu-arm64-${{ github.sha }}
+          path: release-input/inkmate-ubuntu-arm64-${{ steps.version.outputs.value }}
+      - name: Validate five package identities
+        run: python3 packaging/release/validate.py --root release-input --tag "$GITHUB_REF_NAME" --commit "$GITHUB_SHA"
+      - name: Prepare release assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir assets
+          cp release-input/inkmate-macos-arm64-*/inkmate-macos-arm64-*.dmg "assets/inkmate-macos-arm64-${GITHUB_REF_NAME}.dmg"
+          cp release-input/inkmate-windows-x64-*/inkmate-windows-x64-*.zip "assets/inkmate-windows-x64-${GITHUB_REF_NAME}.zip"
+          cp release-input/inkmate-windows-arm64-*/inkmate-windows-arm64-*.zip "assets/inkmate-windows-arm64-${GITHUB_REF_NAME}.zip"
+          cp release-input/inkmate-ubuntu-x64-*/inkmate-ubuntu-x64.deb "assets/inkmate-ubuntu-x64-${GITHUB_REF_NAME}.deb"
+          cp release-input/inkmate-ubuntu-arm64-*/inkmate-ubuntu-arm64.deb "assets/inkmate-ubuntu-arm64-${GITHUB_REF_NAME}.deb"
+          (cd assets && shasum -a 256 * > ../SHA256SUMS.txt)
+          {
+            echo "## InkMate ${GITHUB_REF_NAME}"
+            echo
+            echo "All five packages were built from commit ${GITHUB_SHA} and passed the tag workflow's native install and offline OCR validation jobs. Package runtime, verified operating systems, and installation instructions: [release readiness](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_SHA}/docs/packaging/release-readiness.md)."
+            echo
+            echo "The hosted validation uses simulated input. Earlier prototype-era Mac handwriting with the XPPen Deco 01 V3 is documented in [ADR-0002](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_SHA}/docs/adr/0002-desktop-input.md); it is not tag-specific hardware validation. No tag-specific physical-device record is claimed."
+            echo
+            echo "### SHA-256"
+            echo
+            cat SHA256SUMS.txt
+          } > release-notes.md
+      - name: Create unpublished prerelease draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft > release-is-draft.txt 2>/dev/null; then
+            if [[ "$(cat release-is-draft.txt)" != true ]]; then
+              echo "A published release already exists for $GITHUB_REF_NAME; refusing to modify it." >&2
+              exit 1
+            fi
+            gh release edit "$GITHUB_REF_NAME" --draft --prerelease --title "InkMate $GITHUB_REF_NAME" --notes-file release-notes.md
+          else
+            gh release create "$GITHUB_REF_NAME" --draft --prerelease --title "InkMate $GITHUB_REF_NAME" --notes-file release-notes.md
+          fi
+      - name: Upload exactly five packages to the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" assets/* --clobber
+      - name: Publish validated prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "$GITHUB_REF_NAME" --draft=false --prerelease
