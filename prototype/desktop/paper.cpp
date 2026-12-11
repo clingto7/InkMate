@@ -26,6 +26,8 @@ QJsonObject Notebook::toJson() const {
         }
         pageArray.append(QJsonObject{{"id",page.id},{"widthMm",page.millimeters.width()},
             {"heightMm",page.millimeters.height()},{"paper",page.paper},{"gridSpacingMm",page.gridSpacing},
+            {"ruledSpacingMm",page.ruledSpacing},{"ruledLineWidthMm",page.ruledWidth},
+            {"ruledLengthMm",page.ruledLength},
             {"strokes",strokeArray}});
     }
     return {{"format","inkmate-notebook"},{"version",1},{"id",id},{"title",title},{"pages",pageArray}};
@@ -41,8 +43,12 @@ std::optional<Notebook> Notebook::fromJson(const QJsonObject &o, QString *error)
         const auto p=value.toObject(); NotebookPage page;
         page.id=p.value("id").toString(); page.millimeters={p.value("widthMm").toDouble(),p.value("heightMm").toDouble()};
         page.paper=p.value("paper").toString(); page.gridSpacing=p.value("gridSpacingMm").toDouble(8);
+        page.ruledSpacing=p.value("ruledSpacingMm").toDouble(page.gridSpacing);
+        page.ruledWidth=p.value("ruledLineWidthMm").toDouble(.3);
+        page.ruledLength=p.value("ruledLengthMm").toDouble(180);
         if(page.id.isEmpty() || ids.contains(page.id) || page.millimeters.width()<=0 || page.millimeters.height()<=0 ||
-           (page.paper!="blank" && page.paper!="ruled" && page.paper!="grid")) return fail("Invalid page metadata");
+           (page.paper!="blank" && page.paper!="ruled" && page.paper!="grid") || page.gridSpacing<=0 ||
+           page.ruledSpacing<=0 || page.ruledWidth<=0 || page.ruledLength<=0) return fail("Invalid page metadata");
         ids.insert(page.id);
         for(const auto &sv:p.value("strokes").toArray()) {
             auto so=sv.toObject(); auto parsed=parseTool(so.value("tool").toString());
@@ -144,9 +150,30 @@ void Paper::paintEvent(QPaintEvent *) {
     p.fillRect(sheet, QColor("#fffdf8"));
     if (paperStyle!="blank") {
         p.setPen(QPen(QColor("#e4e6dc"),1));
-        const int step=qMax(4,qRound(gridSpacing*ink.width()/pageMillimeters.width()));
-        for (int y=qRound(ink.top()+step);y<ink.bottom();y+=step) p.drawLine(QPointF(ink.left(),y),QPointF(ink.right(),y));
-        if(paperStyle=="grid") for(int x=qRound(ink.left()+step);x<ink.right();x+=step) p.drawLine(QPointF(x,ink.top()),QPointF(x,ink.bottom()));
+        if(paperStyle=="grid") {
+            const qreal requestedStepX=gridSpacing*ink.width()/pageMillimeters.width();
+            const qreal requestedStepY=gridSpacing*ink.height()/pageMillimeters.height();
+            if (std::isfinite(requestedStepX) && std::isfinite(requestedStepY) &&
+                requestedStepX>=2 && requestedStepY>=2) {
+                const int stepX=qRound(qMin<qreal>(10000,requestedStepX));
+                const int stepY=qRound(qMin<qreal>(10000,requestedStepY));
+                for (int y=qRound(ink.top()+stepY);y<ink.bottom();y+=stepY) p.drawLine(QPointF(ink.left(),y),QPointF(ink.right(),y));
+                for(int x=qRound(ink.left()+stepX);x<ink.right();x+=stepX) p.drawLine(QPointF(x,ink.top()),QPointF(x,ink.bottom()));
+            }
+        } else if(paperStyle=="ruled") {
+            const qreal requestedSpacing=ruledSpacing*ink.height()/pageMillimeters.height();
+            const qreal requestedLength=ruledLength*ink.width()/pageMillimeters.width();
+            const qreal requestedWidth=ruledWidth*ink.width()/pageMillimeters.width();
+            if (std::isfinite(requestedSpacing) && std::isfinite(requestedLength) &&
+                std::isfinite(requestedWidth) && requestedSpacing>=2 &&
+                requestedLength>0 && requestedWidth>0) {
+                const int spacing=qRound(qMin<qreal>(10000,requestedSpacing));
+                const int length=qRound(qBound<qreal>(1,requestedLength,ink.width()));
+                p.setPen(QPen(QColor("#e4e6dc"),qBound<qreal>(1,requestedWidth,100)));
+                for(int y=qRound(ink.top()+spacing);y<ink.bottom();y+=spacing)
+                    p.drawLine(QPointF(ink.left(),y),QPointF(ink.left()+length,y));
+            }
+        }
     }
     p.setRenderHint(QPainter::Antialiasing);
     for (const auto &s : strokes) paintStroke(p,s);

@@ -1,10 +1,12 @@
 #include "paper.h"
 #include "livecontext.h"
+#include "paperdialog.h"
 #include <QFileDialog>
 #include <QScrollArea>
 #include <QUuid>
 #include "buildmetadata.h"
 #include "viewtransform.h"
+#include "privatepython.h"
 
 #include <cstdio>
 #include <cmath>
@@ -56,6 +58,7 @@ class Desk : public QMainWindow {
             for (auto &page : notebook.pages) if(canvas->property("pageId").toString()==page.id) {
                 page.strokes=canvas->strokes; page.millimeters=canvas->pageMillimeters;
                 page.paper=canvas->paperStyle; page.gridSpacing=canvas->gridSpacing;
+                page.ruledSpacing=canvas->ruledSpacing; page.ruledWidth=canvas->ruledWidth; page.ruledLength=canvas->ruledLength;
             }
     }
     QSizeF pageBaseSize(const Paper *canvas) const {
@@ -175,7 +178,8 @@ class Desk : public QMainWindow {
         }
         notebook=Notebook::create(); pageId=notebook.pages.first().id; currentFile.clear();
         paper->setProperty("pageId",pageId); paper->pageMillimeters={297,210}; paper->paperStyle="blank"; paper->gridSpacing=8;
-        paper->setStrokes({}); paper->pageMillimeters={297,210}; paper->paperStyle="blank"; paper->gridSpacing=8; paper->setDisplaySize({900,760}); pagesLayout->addWidget(paper); fitPages();
+        paper->ruledSpacing=8; paper->ruledWidth=.3; paper->ruledLength=180;
+        paper->setStrokes({}); paper->setDisplaySize({900,760}); pagesLayout->addWidget(paper); fitPages();
         dirty=false; setWindowTitle("墨伴 · 独立笔记"); context->setPaper(paper); refresh(); scrollPageIntoView(paper);
     }
     void openNotebook() {
@@ -199,16 +203,18 @@ class Desk : public QMainWindow {
             if(first) {
                 first=false; pageId=page.id; paper->setProperty("pageId",page.id);
                 paper->pageMillimeters=page.millimeters; paper->paperStyle=page.paper; paper->gridSpacing=page.gridSpacing;
+                paper->ruledSpacing=page.ruledSpacing;paper->ruledWidth=page.ruledWidth;paper->ruledLength=page.ruledLength;
                 paper->setStrokes(page.strokes); paper->setDisplaySize({900,760}); pagesLayout->addWidget(paper);
             } else addPageWidget(page);
         }
-        loadingDocument=false; dirty=false; setWindowTitle("墨伴 · "+QFileInfo(path).fileName()); fitPages();
+        loadingDocument=false; dirty=false; setWindowTitle("墨伴 · "+QFileInfo(path).fileName()); fitPages(); updatePageGeometry();
         activePaper=paper; pageId=notebook.pages.first().id; context->setPaper(paper); refresh(); scrollPageIntoView(paper);
     }
     Paper *addPageWidget(const NotebookPage &page) {
         auto *canvas=new Paper(pagesContainer); canvas->setObjectName("notebookPage");
         canvas->setProperty("pageId",page.id);
         canvas->pageMillimeters=page.millimeters; canvas->paperStyle=page.paper; canvas->gridSpacing=page.gridSpacing;
+        canvas->ruledSpacing=page.ruledSpacing;canvas->ruledWidth=page.ruledWidth;canvas->ruledLength=page.ruledLength;
         canvas->setStrokes(page.strokes); canvas->tool=paper->tool; canvas->setDisplaySize({900,760});
         pagesLayout->addWidget(canvas); updatePageGeometry();
         canvas->changed=[this,canvas,pageIdForPage=page.id]{
@@ -348,6 +354,14 @@ protected:
     }
 protected:
     bool eventFilter(QObject *watched,QEvent *event) override {
+        if(watched==pagesView && event->type()==QEvent::Wheel) {
+            auto *wheel=static_cast<QWheelEvent*>(event);
+            if(wheel->modifiers()&Qt::ControlModifier) {
+                const int delta=wheel->angleDelta().y();
+                if(delta) zoomPages(std::pow(1.0015,delta),pagesView->viewport()->mapFrom(pagesView,wheel->position().toPoint()));
+                wheel->accept(); return true;
+            }
+        }
         if(handleViewEvent(watched,event)) return true;
         if((watched==pagesView || watched==pagesView->viewport()) && event->type()==QEvent::Resize) updatePageGeometry();
         if(auto *canvas=dynamic_cast<Paper*>(watched)) {
@@ -425,6 +439,15 @@ public:
         auto *viewMenu=menuBar()->addMenu("视图");
         QAction *fitAction=viewMenu->addAction("适合页面"); fitAction->setShortcut(QKeySequence("Ctrl+0")); fitAction->setObjectName("fitPage");
         connect(fitAction,&QAction::triggered,this,&Desk::fitPages);
+        QAction *paperSettings=documentMenu->addAction("纸张设置…"); paperSettings->setObjectName("paperSettings");
+        connect(paperSettings,&QAction::triggered,this,[this]{
+            NotebookPage page;page.id=pageId;page.millimeters=activePaper->pageMillimeters;page.paper=activePaper->paperStyle;
+            page.gridSpacing=activePaper->gridSpacing;page.ruledSpacing=activePaper->ruledSpacing;page.ruledWidth=activePaper->ruledWidth;page.ruledLength=activePaper->ruledLength;
+            PaperDialog dialog(page,this);if(dialog.exec()!=QDialog::Accepted)return;const auto configured=dialog.configuredPage();
+            activePaper->pageMillimeters=configured.millimeters;activePaper->paperStyle=configured.paper;activePaper->gridSpacing=configured.gridSpacing;
+            activePaper->ruledSpacing=configured.ruledSpacing;activePaper->ruledWidth=configured.ruledWidth;activePaper->ruledLength=configured.ruledLength;
+            activePaper->update();dirty=true;capturePage(); updatePageGeometry();
+        });
         connect(newDocument,&QAction::triggered,this,[this]{newNotebook();});
         connect(newPage,&QAction::triggered,this,[this]{addNotebookPage();});
         connect(save,&QAction::triggered,this,[this]{saveNotebook();});
