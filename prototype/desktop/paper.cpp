@@ -1,7 +1,16 @@
 #include "paper.h"
+#include <QCryptographicHash>
+#include <QCache>
 #include <QUuid>
+#include <cmath>
 
 static QString newId() { return QUuid::createUuid().toString(QUuid::WithoutBraces); }
+static QCache<QString,QImage> &pdfPageCache() {
+    static QCache<QString,QImage> cache;
+    static const bool configured = (cache.setMaxCost(96 * 1024), true);
+    Q_UNUSED(configured);
+    return cache;
+}
 static QString toolName(Tool tool) { return tool == Tool::Marker ? "marker" : "pen"; }
 static std::optional<Tool> parseTool(const QString &name) {
     if (name == "pen") return Tool::Pen;
@@ -30,15 +39,30 @@ QJsonObject Notebook::toJson() const {
             {"heightMm",page.millimeters.height()},{"paper",page.paper},{"gridSpacingMm",page.gridSpacing},
             {"ruledSpacingMm",page.ruledSpacing},{"ruledLineWidthMm",page.ruledWidth},
             {"ruledLengthMm",page.ruledLength},
+            {"sourcePdfPage",page.sourcePdfPage},
             {"strokes",strokeArray}});
     }
-    return {{"format","inkmate-notebook"},{"version",1},{"id",id},{"title",title},{"pages",pageArray}};
+    const QByteArray pdfHash = embeddedPdf.isEmpty() ? QByteArray() :
+        QCryptographicHash::hash(embeddedPdf, QCryptographicHash::Sha256).toHex();
+    return {{"format","inkmate-notebook"},{"version",2},{"id",id},{"title",title},
+        {"sourcePdfBase64",QString::fromLatin1(embeddedPdf.toBase64())},
+        {"sourcePdfSha256",QString::fromLatin1(pdfHash)},{"pages",pageArray}};
 }
 std::optional<Notebook> Notebook::fromJson(const QJsonObject &o, QString *error) {
     auto fail = [&](QString message)->std::optional<Notebook>{ if(error)*error=message; return {}; };
-    if (o.value("format").toString()!="inkmate-notebook" || o.value("version").toInt()!=1)
+    const int version = o.value("version").toInt();
+    if (o.value("format").toString()!="inkmate-notebook" || (version!=1 && version!=2))
         return fail("Unsupported notebook format or version");
     Notebook n; n.id=o.value("id").toString(); n.title=o.value("title").toString();
+    if (version == 2) {
+        const auto encoded = o.value("sourcePdfBase64").toString().toLatin1();
+        n.embeddedPdf = QByteArray::fromBase64(encoded, QByteArray::AbortOnBase64DecodingErrors);
+        if (!encoded.isEmpty() && n.embeddedPdf.isEmpty()) return fail("Invalid embedded PDF data");
+        const auto expectedHash = o.value("sourcePdfSha256").toString().toLatin1();
+        const auto actualHash = n.embeddedPdf.isEmpty() ? QByteArray() :
+            QCryptographicHash::hash(n.embeddedPdf, QCryptographicHash::Sha256).toHex();
+        if (expectedHash != actualHash) return fail("Embedded PDF checksum does not match");
+    }
     if(n.id.isEmpty() || !o.value("pages").isArray() || o.value("pages").toArray().isEmpty()) return fail("Notebook has no pages or identity");
     QSet<QString> ids;
     for(const auto &value:o.value("pages").toArray()) {
@@ -48,9 +72,11 @@ std::optional<Notebook> Notebook::fromJson(const QJsonObject &o, QString *error)
         page.ruledSpacing=p.value("ruledSpacingMm").toDouble(page.gridSpacing);
         page.ruledWidth=p.value("ruledLineWidthMm").toDouble(.3);
         page.ruledLength=p.value("ruledLengthMm").toDouble(180);
+        page.sourcePdfPage = version == 2 ? p.value("sourcePdfPage").toInt(-1) : -1;
         if(page.id.isEmpty() || ids.contains(page.id) || page.millimeters.width()<=0 || page.millimeters.height()<=0 ||
-           (page.paper!="blank" && page.paper!="ruled" && page.paper!="grid") || page.gridSpacing<=0 ||
-           page.ruledSpacing<=0 || page.ruledWidth<=0 || page.ruledLength<=0) return fail("Invalid page metadata");
+           (page.paper!="blank" && page.paper!="ruled" && page.paper!="grid") || page.sourcePdfPage < -1 ||
+           page.gridSpacing<=0 || page.ruledSpacing<=0 || page.ruledWidth<=0 || page.ruledLength<=0 ||
+           (page.sourcePdfPage >= 0 && n.embeddedPdf.isEmpty())) return fail("Invalid page metadata");
         ids.insert(page.id);
         for(const auto &sv:p.value("strokes").toArray()) {
             auto so=sv.toObject(); auto parsed=parseTool(so.value("tool").toString());
@@ -188,31 +214,45 @@ void Paper::paintEvent(QPaintEvent *) {
     const QRectF sheet(0, 0, ink.right()+176, ink.bottom()+16);
     p.fillRect(rect(), QColor("#e9ece5"));
     p.fillRect(sheet, QColor("#fffdf8"));
-    if (paperStyle!="blank") {
+    QImage *pdfBackground = nullptr;
+    if (!sourcePagePng.isEmpty() && !sourcePageCacheKey.isEmpty()) {
+        auto &cache = pdfPageCache();
+        pdfBackground = cache.object(sourcePageCacheKey);
+        if (!pdfBackground) {
+            QImage decoded;
+            if (decoded.loadFromData(sourcePagePng, "PNG")) {
+                const int cost = qMax(1, int((decoded.sizeInBytes() + 1023) / 1024));
+                cache.insert(sourcePageCacheKey, new QImage(std::move(decoded)), cost);
+                pdfBackground = cache.object(sourcePageCacheKey);
+            }
+        }
+    }
+    if (pdfBackground) {
+        p.setRenderHint(QPainter::SmoothPixmapTransform);
+        p.drawImage(ink, *pdfBackground);
+    } else if (paperStyle=="grid") {
         p.setPen(QPen(QColor("#e4e6dc"),1));
-        if(paperStyle=="grid") {
-            const qreal requestedStepX=gridSpacing*ink.width()/pageMillimeters.width();
-            const qreal requestedStepY=gridSpacing*ink.height()/pageMillimeters.height();
-            if (std::isfinite(requestedStepX) && std::isfinite(requestedStepY) &&
-                requestedStepX>=2 && requestedStepY>=2) {
-                const int stepX=qRound(qMin<qreal>(10000,requestedStepX));
-                const int stepY=qRound(qMin<qreal>(10000,requestedStepY));
-                for (int y=qRound(ink.top()+stepY);y<ink.bottom();y+=stepY) p.drawLine(QPointF(ink.left(),y),QPointF(ink.right(),y));
-                for(int x=qRound(ink.left()+stepX);x<ink.right();x+=stepX) p.drawLine(QPointF(x,ink.top()),QPointF(x,ink.bottom()));
-            }
-        } else if(paperStyle=="ruled") {
-            const qreal requestedSpacing=ruledSpacing*ink.height()/pageMillimeters.height();
-            const qreal requestedLength=ruledLength*ink.width()/pageMillimeters.width();
-            const qreal requestedWidth=ruledWidth*ink.width()/pageMillimeters.width();
-            if (std::isfinite(requestedSpacing) && std::isfinite(requestedLength) &&
-                std::isfinite(requestedWidth) && requestedSpacing>=2 &&
-                requestedLength>0 && requestedWidth>0) {
-                const int spacing=qRound(qMin<qreal>(10000,requestedSpacing));
-                const int length=qRound(qBound<qreal>(1,requestedLength,ink.width()));
-                p.setPen(QPen(QColor("#e4e6dc"),qBound<qreal>(1,requestedWidth,100)));
-                for(int y=qRound(ink.top()+spacing);y<ink.bottom();y+=spacing)
-                    p.drawLine(QPointF(ink.left(),y),QPointF(ink.left()+length,y));
-            }
+        const qreal requestedStepX=gridSpacing*ink.width()/pageMillimeters.width();
+        const qreal requestedStepY=gridSpacing*ink.height()/pageMillimeters.height();
+        if (std::isfinite(requestedStepX) && std::isfinite(requestedStepY) &&
+            requestedStepX>=2 && requestedStepY>=2) {
+            const int stepX=qRound(qMin<qreal>(10000,requestedStepX));
+            const int stepY=qRound(qMin<qreal>(10000,requestedStepY));
+            for (int y=qRound(ink.top()+stepY);y<ink.bottom();y+=stepY) p.drawLine(QPointF(ink.left(),y),QPointF(ink.right(),y));
+            for(int x=qRound(ink.left()+stepX);x<ink.right();x+=stepX) p.drawLine(QPointF(x,ink.top()),QPointF(x,ink.bottom()));
+        }
+    } else if (paperStyle=="ruled") {
+        const qreal requestedSpacing=ruledSpacing*ink.height()/pageMillimeters.height();
+        const qreal requestedLength=ruledLength*ink.width()/pageMillimeters.width();
+        const qreal requestedWidth=ruledWidth*ink.width()/pageMillimeters.width();
+        if (std::isfinite(requestedSpacing) && std::isfinite(requestedLength) &&
+            std::isfinite(requestedWidth) && requestedSpacing>=2 &&
+            requestedLength>0 && requestedWidth>0) {
+            const int spacing=qRound(qMin<qreal>(10000,requestedSpacing));
+            const int length=qRound(qBound<qreal>(1,requestedLength,ink.width()));
+            p.setPen(QPen(QColor("#e4e6dc"),qBound<qreal>(1,requestedWidth,100)));
+            for(int y=qRound(ink.top()+spacing);y<ink.bottom();y+=spacing)
+                p.drawLine(QPointF(ink.left(),y),QPointF(ink.left()+length,y));
         }
     }
     p.setRenderHint(QPainter::Antialiasing);

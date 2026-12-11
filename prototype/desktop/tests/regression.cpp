@@ -125,10 +125,14 @@ static int verifyViewNavigation(QApplication &app) {
 }
 
 int main(int argc, char **argv) {
+    QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     QApplication app(argc, argv);
     app.setOrganizationName("InkMate"); app.setApplicationName("InkMate brush regression");
     QTemporaryDir settingsDir;
     QSettings::setPath(QSettings::NativeFormat,QSettings::UserScope,settingsDir.path());
+    QTemporaryDir recoveryDir;
+    verify(recoveryDir.isValid(), "navigation recovery directory is isolated");
+    qputenv("INKMATE_RECOVERY_DIR", QDir(recoveryDir.path()).filePath("recovery").toLocal8Bit());
     if(argc>1 && QByteArray(argv[1])=="--verify-view-navigation") return verifyViewNavigation(app);
     auto blankNotebook=Notebook::create();
     verify(blankNotebook.pages.size()==1 && blankNotebook.pages[0].millimeters==QSizeF(297,210),
@@ -148,9 +152,9 @@ int main(int argc, char **argv) {
            "legacy notebooks without brush fields use the compatible default appearance");
     auto unsupported=blankNotebook.toJson(); unsupported.insert("version",99);
     verify(!Notebook::fromJson(unsupported), "unsupported notebook versions are rejected");
-    QTemporaryDir recoveryDir;
-    qputenv("INKMATE_RECOVERY_DIR", recoveryDir.path().toLocal8Bit());
-    RecoveryStore recovery(recoveryDir.path());
+    QTemporaryDir recoveryStoreDir;
+    qputenv("INKMATE_RECOVERY_DIR", recoveryStoreDir.path().toLocal8Bit());
+    RecoveryStore recovery(recoveryStoreDir.path());
     const QString checkpoint = recovery.checkpointPath(blankNotebook.id, "session-a");
     auto activeSession = recovery.acquire(checkpoint);
     verify(recovery.write(checkpoint, blankNotebook, *activeSession, "/tmp/saved.inkmate"), "recovery checkpoint is written atomically");
@@ -675,5 +679,54 @@ int main(int argc, char **argv) {
         "undo remains bound to the reopened active page");
     qInfo() << "final revision" << latest.value("revision")
             << "recognized" << latest.value("ocr").toObject().value("revision");
+
+    const QString pdfFixture=qEnvironmentVariable("INKMATE_PDF_FIXTURE");
+    if(!pdfFixture.isEmpty()) {
+        const QString disposableOriginal=tmp.filePath("fresh-original.pdf");
+        const QString portableNotebook=tmp.filePath("lecture.inkmate");
+        verify(QFile::copy(pdfFixture,disposableOriginal),"acceptance fixture copied to a fresh temporary original");
+        verify(answerDialog("导入 PDF 讲义…",disposableOriginal,true),"UI imports the mixed-size lecture PDF");
+        QList<Paper*> lecturePages;
+        for(auto *widget:desk.findChildren<QWidget*>()) if(auto *canvas=dynamic_cast<Paper*>(widget))
+            if(canvas->property("sourcePdfPage").toInt()>=0) lecturePages.append(canvas);
+        verify(lecturePages.size()==4,"import creates one editable notebook page per PDF page");
+        for(int i=0;i<4;++i) {
+            Paper *page=nullptr;
+            for(auto *candidate:lecturePages) if(candidate->property("sourcePdfPage").toInt()==i) page=candidate;
+            verify(page && !page->sourcePagePng.isEmpty(),"each PDF page has a real, compressed background render");
+        }
+        Paper *rotated=nullptr; Paper *cropped=nullptr;
+        for(auto *page:lecturePages) {
+            if(page->property("sourcePdfPage").toInt()==2) rotated=page;
+            if(page->property("sourcePdfPage").toInt()==3) cropped=page;
+        }
+        verify(rotated && qAbs(rotated->pageMillimeters.width()-279.4)<.02 &&
+               qAbs(rotated->pageMillimeters.height()-215.9)<.02,
+               "90-degree PDF rotation determines the displayed page orientation and size");
+        verify(cropped && qAbs(cropped->pageMillimeters.width()-139.7)<.02 &&
+               qAbs(cropped->pageMillimeters.height()-197.202)<.03,
+               "PDF crop box determines the displayed page size");
+        verify(answerDialog("保存笔记…",portableNotebook,false) && QFileInfo(portableNotebook).size()>QFileInfo(disposableOriginal).size(),
+               "saved notebook is a single file containing the complete PDF");
+        verify(QFile::remove(disposableOriginal),"temporary original PDF is removed before reopening");
+        verify(answerDialog("打开笔记…",portableNotebook,false),"saved PDF notebook reopens after its original is removed");
+        rotated=nullptr;
+        for(auto *widget:desk.findChildren<QWidget*>()) if(auto *candidate=dynamic_cast<Paper*>(widget))
+            if(candidate->property("sourcePdfPage").toInt()==2) rotated=candidate;
+        verify(rotated && !rotated->sourcePagePng.isEmpty() && rotated->strokes.isEmpty(),
+               "reopened notebook renders its embedded lecture without the original file");
+        chooseTool("钢笔");
+        drawOn(rotated,{{.31,.68},{.36,.71}});
+        const auto firstSample=rotated->strokes.first().samples.first().page;
+        verify(rotated->strokes.size()==1 && qAbs(firstSample.x()-.31)<.01 && qAbs(firstSample.y()-.68)<.01,
+               "reopened PDF page accepts normalized, individually editable ink");
+        triggerAction("保存笔记…");
+        verify(answerDialog("打开笔记…",portableNotebook,false),"edited portable notebook can be reopened again");
+        rotated=nullptr;
+        for(auto *widget:desk.findChildren<QWidget*>()) if(auto *candidate=dynamic_cast<Paper*>(widget))
+            if(candidate->property("sourcePdfPage").toInt()==2) rotated=candidate;
+        verify(rotated && rotated->strokes.size()==1 && !rotated->sourcePagePng.isEmpty(),
+               "save and reopen preserve the source mapping, PDF background, and editable stroke");
+    }
     return 0;
 }
