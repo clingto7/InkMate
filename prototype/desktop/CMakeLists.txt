@@ -101,7 +101,7 @@ if(BUILD_TESTING)
     qt_add_resources(InkMatePdfUiRegression ocr_worker PREFIX "/inkmate" FILES ocr.py)
     qt_add_resources(InkMatePdfUiRegression pdf_worker PREFIX "/inkmate" FILES pdf_worker.py)
     add_test(NAME desktop-pdf-ui-regression COMMAND InkMatePdfUiRegression)
-    set_tests_properties(desktop-pdf-ui-regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    set_tests_properties(desktop-pdf-ui-regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
 
     add_executable(InkMateRecoveryProcessTest tests/recovery_process.cpp ${INKMATE_DESK_SOURCES})
     target_link_libraries(InkMateRecoveryProcessTest PRIVATE Qt6::Widgets Qt6::Network Qt6::Test InkMateBuildMetadata)
