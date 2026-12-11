@@ -13,6 +13,12 @@
 #include <cstdio>
 #include <cmath>
 #include <QElapsedTimer>
+#include <QTemporaryDir>
+#include <QFileDialog>
+#include <QMessageBox>
+#include <QDialogButtonBox>
+#include <QDoubleSpinBox>
+#include <memory>
 
 static QString shortcutSettingKey(const QAction *action) {
     return "shortcuts/" + action->objectName();
@@ -713,8 +719,135 @@ static int verifyOfflineOcr(QApplication &app, Desk &desk) {
     return finish(true,"local OCR updated during an unfinished stroke",transcript);
 }
 
+static int verifyClassroomNotebook(QApplication &app, Desk &desk, const QString &root) {
+    QJsonObject evidence{{"mode","installed-app-independent-notebook"},{"input","simulated-mouse"},{"window","normal"}};
+    const bool bundledRuntime=bundledOcrRuntimeAvailable();
+    evidence.insert("ocrRuntime",bundledRuntime?"bundled":"development-fallback");
+    auto finish=[&](bool ok,const QString &message) {
+        evidence.insert("ok",ok); evidence.insert("message",message);
+        const auto metadata=BuildMetadata::current();
+        evidence.insert("version",QString::fromStdString(metadata.version));
+        evidence.insert("commit",QString::fromStdString(metadata.commit));
+        std::puts(QJsonDocument(evidence).toJson(QJsonDocument::Compact).constData());
+        return ok ? 0 : 1;
+    };
+    auto action=[&](const QString &name)->QAction* {
+        for(auto *candidate:desk.findChildren<QAction*>()) if(candidate->text()==name) return candidate;
+        return nullptr;
+    };
+    if(qEnvironmentVariableIsSet("INKMATE_REQUIRE_BUNDLED_OCR") && !bundledRuntime)
+        return finish(false,"installed app does not contain its OCR runtime");
+    QList<Paper*> pages;
+    for(auto *widget:desk.findChildren<QWidget*>()) if(auto *page=dynamic_cast<Paper*>(widget)) pages.append(page);
+    if(pages.isEmpty()) return finish(false,"writing canvas not found");
+    auto *first=pages.first();
+    auto subscribe=[&](){
+        auto *socket=new QLocalSocket(&desk);
+        socket->connectToServer("inkmate-context-"+QString::number(QCoreApplication::applicationPid()),QIODevice::ReadOnly);
+        return socket;
+    };
+    if(auto *fresh=action("新建笔记")) fresh->trigger(); else return finish(false,"new notebook action not found");
+    app.processEvents();
+    if(first->pageMillimeters!=QSizeF(297,210) || first->paperStyle!="blank" || !first->strokes.isEmpty())
+        return finish(false,"new notebook did not start with the isolated A4 landscape blank page");
+    if(auto *fit=desk.findChild<QAction*>("fitPage")) fit->trigger();
+    auto draw=[&](Paper *page,const QList<QPointF> &points){
+        const auto area=page->inkArea();
+        auto at=[&](QPointF n){return QPointF(area.left()+n.x()*area.width(),area.top()+n.y()*area.height());};
+        auto send=[&](QEvent::Type type,QPointF n,Qt::MouseButton button,Qt::MouseButtons buttons){
+            const auto p=at(n); QMouseEvent event(type,p,page->mapToGlobal(p.toPoint()),button,buttons,Qt::NoModifier);
+            QApplication::sendEvent(page,&event);
+        };
+        send(QEvent::MouseButtonPress,points.first(),Qt::LeftButton,Qt::LeftButton);
+        for(qsizetype i=1;i<points.size();++i) send(QEvent::MouseMove,points[i],Qt::NoButton,Qt::LeftButton);
+        send(QEvent::MouseButtonRelease,points.last(),Qt::LeftButton,Qt::NoButton); app.processEvents();
+    };
+    auto *subscriber=subscribe();
+    if(!subscriber->waitForConnected(3000)) return finish(false,"local context subscription failed");
+    if(auto *next=action("添加下一页")) next->trigger(); else return finish(false,"add page action not found");
+    app.processEvents();
+    pages.clear(); for(auto *widget:desk.findChildren<QWidget*>()) if(auto *page=dynamic_cast<Paper*>(widget)) pages.append(page);
+    if(pages.size()!=2 || pages.first()->pageMillimeters!=QSizeF(297,210) || pages.last()->pageMillimeters!=QSizeF(297,210))
+        return finish(false,"new independent notebook did not create two A4 landscape pages");
+    auto *second=pages.last(); second->setFocus(); app.processEvents();
+    auto *pen=action("钢笔"); auto *marker=action("荧光笔");
+    if(!pen || !marker) return finish(false,"public brush actions are missing");
+    pen->trigger(); draw(first,{{.15,.22},{.18,.25},{.21,.22}});
+    marker->trigger(); draw(second,{{.15,.32},{.21,.32}});
+    if(first->strokes.size()!=1 || second->strokes.size()!=1 || first->strokes.first().tool!=Tool::Pen ||
+       second->strokes.first().tool!=Tool::Marker || first->strokes.first().brush.color==second->strokes.first().brush.color)
+        return finish(false,"switching the public brush action did not create distinct page ink");
+    if(auto *undo=action("撤销")) undo->trigger(); else return finish(false,"undo action not found");
+    if(!second->strokes.isEmpty() || first->strokes.size()!=1) return finish(false,"undo did not affect only the active page");
+    second->setFocus(); QKeyEvent penShortcut(QEvent::KeyPress,Qt::Key_P,Qt::NoModifier);
+    QApplication::sendEvent(second,&penShortcut); app.processEvents();
+    if(second->tool!=Tool::Pen) return finish(false,"pen keyboard shortcut did not select the pen");
+    draw(second,{{.3,.42},{.34,.45},{.38,.42}});
+    QAction *paperSettings=desk.findChild<QAction*>("paperSettings");
+    if(!paperSettings) return finish(false,"paper settings action is missing");
+    bool configured=false; QElapsedTimer paperDialogDeadline; paperDialogDeadline.start(); QTimer poll; poll.setInterval(10);
+    QObject::connect(&poll,&QTimer::timeout,[&]{
+        auto *dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget()); if(!dialog || dialog->objectName()!="paperSettingsDialog") return;
+        if(paperDialogDeadline.elapsed()>5000) { dialog->reject(); return; }
+        auto *style=dialog->findChild<QComboBox*>("paperStyle"); auto *spacing=dialog->findChild<QDoubleSpinBox*>("gridSideMm");
+        auto *apply=dialog->findChild<QPushButton*>("paperSettingsApply"); if(!style || !spacing || !apply) return;
+        style->setCurrentIndex(style->findData("grid")); spacing->setValue(6.5); apply->click(); configured=true;
+    });
+    poll.start(); paperSettings->trigger(); poll.stop();
+    if(!configured || second->paperStyle!="grid" || second->gridSpacing!=6.5 || first->paperStyle!="blank")
+        return finish(false,"paper settings did not apply only to page two");
+    const QString notebookPath=QDir(root).filePath("classroom.inkmate");
+    auto fileAction=[&](const QString &label){
+        bool selected=false; QElapsedTimer fileDialogDeadline; fileDialogDeadline.start(); QTimer dialogPoll; dialogPoll.setInterval(10);
+        QObject::connect(&dialogPoll,&QTimer::timeout,[&]{
+            auto *dialog=qobject_cast<QFileDialog*>(QApplication::activeModalWidget()); if(!dialog) return;
+            if(fileDialogDeadline.elapsed()>8000) { static_cast<QDialog*>(dialog)->reject(); return; }
+            const QString notebookName=QFileInfo(notebookPath).fileName();
+            dialog->setDirectory(QFileInfo(notebookPath).absolutePath()); dialog->selectFile(notebookName);
+            for(auto *edit:dialog->findChildren<QLineEdit*>()) edit->setText(notebookName);
+            const auto files=dialog->selectedFiles();
+            if(!files.isEmpty() && QFileInfo(files.first()).fileName()==notebookName) {
+                selected=true; static_cast<QDialog*>(dialog)->accept();
+            }
+        });
+        dialogPoll.start(); auto *entry=action(label); if(entry) entry->trigger(); dialogPoll.stop(); return selected;
+    };
+    if(!fileAction("保存笔记…") || !QFileInfo::exists(notebookPath)) return finish(false,"save through the public UI failed");
+    QJsonObject beforeOpen; QFile saved(notebookPath);
+    if(!saved.open(QIODevice::ReadOnly)) return finish(false,"saved notebook cannot be read");
+    beforeOpen=QJsonDocument::fromJson(saved.readAll()).object(); saved.close();
+    if(beforeOpen.value("pages").toArray().size()!=2) return finish(false,"saved notebook does not contain two pages");
+    const bool opened=fileAction("打开笔记…");
+    if(!opened) return finish(false,"open through the public UI did not select the saved notebook");
+    pages.clear(); for(auto *widget:desk.findChildren<QWidget*>()) if(auto *page=dynamic_cast<Paper*>(widget)) pages.append(page);
+    if(pages.size()!=2) return finish(false,"reopened notebook lost its second page");
+    first=pages.first(); second=pages.last();
+    if(first->paperStyle!="blank" || second->paperStyle!="grid" || second->gridSpacing!=6.5 ||
+       first->strokes.size()!=1 || second->strokes.size()!=1 || second->strokes.first().tool!=Tool::Pen)
+        return finish(false,"reopen did not restore paper settings and per-stroke ink");
+    QJsonObject latest; QElapsedTimer ocrWait; ocrWait.start();
+    while(ocrWait.elapsed()<30000) {
+        app.processEvents(); while(subscriber->canReadLine()) latest=QJsonDocument::fromJson(subscriber->readLine()).object();
+        const auto ocr=latest.value("ocr").toObject(); const auto lines=ocr.value("lines").toArray();
+        if(latest.value("strokes").toArray().size()==1 && ocr.value("status")=="current" && !lines.isEmpty() &&
+           !lines.first().toObject().value("text").toString().trimmed().isEmpty()) {
+            evidence.insert("ocrStatus",ocr.value("status")); evidence.insert("ocrText",lines.first().toObject().value("text"));
+            evidence.insert("ocrRevision",ocr.value("revision")); evidence.insert("canvasRevision",latest.value("revision")); break;
+        }
+        if(ocr.value("status")=="error") return finish(false,ocr.value("error").toString());
+        QThread::msleep(10);
+    }
+    if(!evidence.contains("ocrStatus")) return finish(false,"active page OCR did not converge after reopening");
+    evidence.insert("pages",2); evidence.insert("reopened",true); evidence.insert("paperSettingsRestored",true);
+    evidence.insert("inkRestored",true); evidence.insert("shortcut","P"); evidence.insert("settingsIsolated",true);
+    evidence.insert("notebook",QFileInfo(notebookPath).fileName());
+    return finish(true,"independent notebook classroom smoke passed");
+}
+
 int main(int argc,char **argv) {
     const bool verify=argc>=2 && QByteArray(argv[1])=="--verify-offline-ocr";
+    const bool classroom=argc>=2 && QByteArray(argv[1])=="--verify-classroom-notebook";
+    const bool smokeUi=argc>=2 && QByteArray(argv[1])=="--smoke-ui";
     if (argc >= 2 && QByteArray(argv[1]) == "--build-info") {
         const auto metadata = BuildMetadata::current();
         std::printf("%s\n", metadata.displayText().c_str());
@@ -727,9 +860,27 @@ int main(int argc,char **argv) {
     QApplication app(argc,argv);
     app.setOrganizationName("InkMate");
     app.setApplicationName("墨伴");
+    std::unique_ptr<QTemporaryDir> verificationRoot;
+    if(verify || classroom || smokeUi) {
+        verificationRoot=std::make_unique<QTemporaryDir>();
+        if(!verificationRoot->isValid()) {
+            QJsonObject error{{"mode",classroom?"installed-app-independent-notebook":verify?"installed-app-offline-ocr":"smoke-ui"},
+                              {"ok",false},{"message","could not create isolated verification directory"}};
+            std::puts(QJsonDocument(error).toJson(QJsonDocument::Compact).constData());
+            return 1;
+        }
+        QDir().mkpath(verificationRoot->filePath("settings"));
+        QDir().mkpath(verificationRoot->filePath("recovery"));
+        QDir().mkpath(verificationRoot->filePath("cache"));
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,verificationRoot->filePath("settings"));
+        qputenv("INKMATE_RECOVERY_DIR",verificationRoot->filePath("recovery").toLocal8Bit());
+        qputenv("XDG_CACHE_HOME",verificationRoot->filePath("cache").toLocal8Bit());
+    }
     Desk desk; desk.show();
     if(verify) { app.processEvents(); return verifyOfflineOcr(app,desk); }
-    if (argc >= 2 && QByteArray(argv[1]) == "--smoke-ui") {
+    if(classroom) { app.processEvents(); return verifyClassroomNotebook(app,desk,verificationRoot->path()); }
+    if(smokeUi) {
         app.processEvents();
         return 0;
     }

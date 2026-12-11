@@ -18,6 +18,16 @@ INKMATE_OCR_PYTHON=/path/to/python ./tools/test-desktop.command
 
 需要时可用 `INKMATE_BUILD_DIR` 指定独立构建目录。首次运行须准备 `rapidocr==3.10.1` 和 `onnxruntime==1.32.0`；该回归命令不会下载模型或安装依赖。
 
+## 已安装应用的独立笔记课堂冒烟验收
+
+把已安装的 macOS `.app` 路径传给可选入口。它在临时 HOME、设置、缓存和恢复目录中启动该应用，使用正常窗口动作创建两页、换笔、撤销、用 `P` 快捷键、保存重开并检查纸面、笔迹和当前页 OCR。该入口要求包内 OCR Python 运行时存在，成功时 stdout 输出一行 JSON；Qt 和 OCR 诊断写到 stderr。
+
+```sh
+./tools/test-classroom-installed.command "/Applications/InkMatePrototype.app"
+```
+
+自动化使用鼠标事件和 Qt offscreen 窗口。它不启用网络封锁，也不验证 PDF 讲义流程、物理笔或数位板输入；这些结果须由对应的独立验收记录。
+
 ## 在 macOS 切换 Deco 01 V3 驱动
 
 在 Finder 中双击 [tablet-driver.command](../../tools/tablet-driver.command)，输入 `1` 切到 XPPen，输入 `2` 切到 OpenTabletDriver。在仓库根目录也可以运行以下命令。

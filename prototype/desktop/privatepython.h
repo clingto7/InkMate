@@ -7,3 +7,4 @@
 // import path and writable per-user model cache. Returns the dev fallback
 // otherwise. Caller starts the returned executable.
 QString configurePrivatePython(QProcess &process);
+bool bundledOcrRuntimeAvailable();
