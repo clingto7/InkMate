@@ -21,9 +21,19 @@ jobs:
           target: desktop
           install-deps: false
       - uses: astral-sh/setup-uv@v5
+      - name: Select preview version
+        shell: bash
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="0.1.0-preview+${GITHUB_SHA:0:12}"
+          fi
+          echo "INKMATE_BUILD_VERSION=$version" >> "$GITHUB_ENV"
+          echo "INKMATE_BUILD_CHANNEL=preview" >> "$GITHUB_ENV"
       - name: Build Qt application
         run: |
-          cmake -S prototype/desktop -B build/macos-package -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DINKMATE_BUILD_CHANNEL=preview
+          cmake -S prototype/desktop -B build/macos-package -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DINKMATE_BUILD_CHANNEL=preview -DINKMATE_BUILD_VERSION="$INKMATE_BUILD_VERSION"
           cmake --build build/macos-package --config Release
           cmake --install build/macos-package --config Release --prefix "$PWD/staging"
           mkdir -p staging/InkMatePrototype.app/Contents/Resources/ocr-runtime
@@ -53,15 +63,17 @@ jobs:
       - name: Verify installed packaged bundle offline
         shell: bash
         run: |
-          hdiutil create -volname InkMate -srcfolder staging -ov -format UDZO inkmate-macos-arm64-${GITHUB_SHA}.dmg
-          hdiutil attach inkmate-macos-arm64-${GITHUB_SHA}.dmg -nobrowse -mountpoint "$RUNNER_TEMP/inkmate-dmg"
+          hdiutil create -volname InkMate -srcfolder staging -ov -format UDZO "inkmate-macos-arm64-${INKMATE_BUILD_VERSION}.dmg"
+          hdiutil attach "inkmate-macos-arm64-${INKMATE_BUILD_VERSION}.dmg" -nobrowse -mountpoint "$RUNNER_TEMP/inkmate-dmg"
           trap 'hdiutil detach "$RUNNER_TEMP/inkmate-dmg" -quiet || true' EXIT
           app="$RUNNER_TEMP/inkmate-dmg/InkMatePrototype.app/Contents/MacOS/InkMatePrototype"
           mkdir -p "$RUNNER_TEMP/clean-home"
-          env -i HOME="$RUNNER_TEMP/clean-home" PATH=/usr/bin:/bin sandbox-exec -p '(version 1) (deny network-outbound) (deny network-inbound) (allow default)' "$app" --verify-offline-ocr
+          env -i HOME="$RUNNER_TEMP/clean-home" PATH=/usr/bin:/bin sandbox-exec -p '(version 1) (deny network-outbound (remote ip)) (deny network-inbound (local ip)) (allow default)' "$app" --verify-offline-ocr > "$RUNNER_TEMP/offline-ocr-evidence.json"
+          cat "$RUNNER_TEMP/offline-ocr-evidence.json"
+          jq -e '.ok == true and (.transcription | type == "string" and length > 0)' "$RUNNER_TEMP/offline-ocr-evidence.json"
       - uses: actions/upload-artifact@v4
         with:
-          name: inkmate-macos-arm64-${{ github.sha }}
-          path: inkmate-macos-arm64-${{ github.sha }}.dmg
+          name: inkmate-macos-arm64-${{ env.INKMATE_BUILD_VERSION }}
+          path: inkmate-macos-arm64-${{ env.INKMATE_BUILD_VERSION }}.dmg
           if-no-files-found: error
           retention-days: 14
