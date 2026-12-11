@@ -80,7 +80,7 @@ jobs:
           test -x staging/lib/inkmate/ocr-runtime/bin/python3
           runtime="$PWD/staging/lib/inkmate/ocr-runtime"
           uv pip install --python "$runtime/bin/python3" --require-hashes --no-deps -r "packaging/ubuntu/requirements-$(uname -m).txt"
-          "$PWD/staging/lib/inkmate/ocr-runtime/bin/python3" -c 'import rapidocr, onnxruntime, pypdfium2_raw; print(rapidocr.__version__, onnxruntime.__version__)'
+          "$PWD/staging/lib/inkmate/ocr-runtime/bin/python3" -c 'from importlib.metadata import version; import rapidocr, onnxruntime, pypdfium2_raw; print(version("rapidocr"), version("onnxruntime"))'
           "$PWD/staging/lib/inkmate/ocr-runtime/bin/python3" -c 'from PIL import Image; from rapidocr import RapidOCR; import numpy as np; RapidOCR()(np.full((96, 512, 3), 255, dtype=np.uint8))'
           test -d "$runtime/lib/python3.11/site-packages/rapidocr/models"
           find "$runtime/lib/python3.11/site-packages/rapidocr/models" -type f -name '*.onnx' -print -quit | grep -q .
@@ -159,10 +159,9 @@ jobs:
         shell: bash
         run: |
           set -euxo pipefail
-          docker run --rm --network=none \
+          docker run --rm -i --network=none \
             --mount "type=bind,src=$PWD/inkmate-ubuntu-${{ matrix.arch }}.deb,dst=/tmp/inkmate.deb,readonly" \
-            inkmate-ubuntu-runtime:${{ matrix.ubuntu }} bash -euc '
-              mkdir -p /tmp/empty-home /tmp/empty-cache
+            inkmate-ubuntu-runtime:${{ matrix.ubuntu }} bash -eu <<'OFFLINE'
               useradd --create-home learner
               install -d -o learner -g learner -m 700 /home/learner/empty-cache
               rm -rf /root/.cache
@@ -171,9 +170,9 @@ jobs:
               test -f /usr/share/applications/inkmate.desktop
               test "$(dpkg-deb -f /tmp/inkmate.deb Version)" = "$(sed -n "s/^version=//p" /usr/lib/inkmate/build-info.txt)"
               output=$(runuser -u learner -- env -i HOME=/home/learner XDG_CACHE_HOME=/home/learner/empty-cache PATH=/usr/bin:/bin QT_QPA_PLATFORM=offscreen /usr/bin/inkmate --verify-offline-ocr)
-              printf "%s\n" "$output" | jq -e 'type == "object" and ([paths(scalars) as $path | select(($path[-1] | tostring | test("text|transcription"; "i"))) | getpath($path) | select(type == "string" and length > 0)] | length > 0)' >/dev/null
+              printf "%s\n" "$output" | jq -e '.transcription | type == "string" and length > 0' >/dev/null
               printf "%s\\n" "$output"
-            '
+          OFFLINE
 
       - uses: actions/upload-artifact@v4
         with:
