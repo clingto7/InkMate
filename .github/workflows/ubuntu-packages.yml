@@ -129,7 +129,7 @@ jobs:
           Maintainer: InkMate
           Depends: libc6 (>= ${{ matrix.libc }}), libstdc++6, libgcc-s1, libgl1, libx11-6, libx11-xcb1, libxcb1, libxcb-cursor0, libxcb-icccm4, libxcb-image0, libxcb-keysyms1, libxcb-randr0, libxcb-render-util0, libxcb-shape0, libxcb-shm0, libxcb-sync1, libxcb-xfixes0, libxcb-xinerama0, libxcb-xkb1, libxkbcommon-x11-0, libxkbcommon0
           Description: InkMate offline desktop preview
-          Self-contained Qt and local OCR runtime for Ubuntu desktop.
+           Self-contained Qt and local OCR runtime for Ubuntu desktop.
           CONTROL
           cat > "$package/usr/bin/inkmate" <<'LAUNCHER'
           #!/bin/sh
@@ -137,6 +137,13 @@ jobs:
           LAUNCHER
           chmod 755 "$package/usr/bin/inkmate"
           dpkg-deb --build --root-owner-group "$package" "inkmate-ubuntu-${{ matrix.arch }}.deb"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: inkmate-ubuntu-${{ matrix.arch }}-${{ github.sha }}
+          path: inkmate-ubuntu-${{ matrix.arch }}.deb
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Build runtime-only desktop test image
         shell: bash
@@ -173,10 +180,3 @@ jobs:
               printf "%s\n" "$output" | jq -e '.transcription | type == "string" and length > 0' >/dev/null
               printf "%s\\n" "$output"
           OFFLINE
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: inkmate-ubuntu-${{ matrix.arch }}-${{ github.sha }}
-          path: inkmate-ubuntu-${{ matrix.arch }}.deb
-          if-no-files-found: error
-          retention-days: 14
