@@ -967,15 +967,16 @@ static int verifyClassroomNotebook(QApplication &app, Desk &desk, const QString 
     pen->trigger();
     for(const auto &stroke:offlineEquationSample()) draw(first,stroke);
     marker->trigger(); draw(second,{{.15,.32},{.21,.32}});
-    if(first->strokes.size()!=6 || second->strokes.size()!=2 || first->strokes.first().tool!=Tool::Pen ||
-       second->strokes[0].tool!=Tool::Marker || second->strokes[1].tool!=Tool::Pen ||
+    if(first->strokes.size()!=6 || second->strokes.size()!=1 || first->strokes.first().tool!=Tool::Pen ||
+       second->strokes.first().tool!=Tool::Marker ||
        first->strokes.first().brush.color==second->strokes.first().brush.color)
         return finish(false,"switching the public brush action did not create distinct page ink");
     if(auto *undo=action("撤销")) undo->trigger(); else return finish(false,"undo action not found");
     if(!second->strokes.isEmpty() || first->strokes.size()!=6 || second->canRedo()==false)
         return finish(false,"undo did not affect only the active page");
     if(auto *redo=action("重做")) redo->trigger(); else return finish(false,"redo action not found");
-    if(second->strokes.size()!=2 || first->strokes.size()!=6) return finish(false,"redo did not restore only the active page");
+    if(second->strokes.size()!=1 || second->strokes.first().tool!=Tool::Marker || first->strokes.size()!=6)
+        return finish(false,"redo did not restore only the active page");
     second->setFocus();
     auto *activeWindow=desk.windowHandle();
     if(activeWindow) activeWindow->requestActivate();
