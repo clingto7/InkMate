@@ -1,5 +1,6 @@
 #include "paper.h"
 #include "pdfdocument.h"
+#include "pdfexport.h"
 #include "livecontext.h"
 #include "recovery.h"
 #include "paperdialog.h"
@@ -127,6 +128,19 @@ class Desk : public QMainWindow {
         currentFile=path; setWindowTitle("墨伴 · "+QFileInfo(path).fileName());
         dirty=false;
         if (!recoveryFile.isEmpty() && recoveryLock) recovery.remove(recoveryFile, *recoveryLock);
+    }
+    void exportPdf() {
+        capturePage();
+        const QString path = QFileDialog::getSaveFileName(this, "导出批注 PDF", notebook.title + ".pdf", "PDF 文档 (*.pdf)");
+        if (path.isEmpty()) return;
+        QString output = path;
+        if (!output.endsWith(".pdf", Qt::CaseInsensitive)) output += ".pdf";
+        QString error;
+        if (!PdfExport::write(notebook, output, &error)) {
+            QMessageBox::warning(this, "导出失败", error);
+            return;
+        }
+        status->setText("已导出 PDF  ·  " + QFileInfo(output).fileName());
     }
     void newNotebook() {
         if(!confirmDiscard()) return;
@@ -466,6 +480,7 @@ public:
         QAction *importPdf=documentMenu->addAction("导入 PDF 讲义…");
         QAction *newPage=documentMenu->addAction("添加下一页");
         QAction *save=documentMenu->addAction("保存笔记…");
+        QAction *exportPdfAction=documentMenu->addAction("导出批注 PDF…");
         QAction *open=documentMenu->addAction("打开笔记…");
         QAction *paperSettings=documentMenu->addAction("纸张设置…"); paperSettings->setObjectName("paperSettings");
         connect(paperSettings,&QAction::triggered,this,[this]{
@@ -485,6 +500,7 @@ public:
         connect(importPdf,&QAction::triggered,this,[this]{importPdfNotebook();});
         connect(newPage,&QAction::triggered,this,[this]{addNotebookPage();});
         connect(save,&QAction::triggered,this,[this]{saveNotebook();});
+        connect(exportPdfAction,&QAction::triggered,this,[this]{exportPdf();});
         connect(open,&QAction::triggered,this,[this]{openNotebook();});
         auto documentButton=new QToolButton; documentButton->setText("笔记"); documentButton->setMenu(documentMenu); documentButton->setPopupMode(QToolButton::InstantPopup); head->addWidget(documentButton);
         auto layoutChoice=new QComboBox;

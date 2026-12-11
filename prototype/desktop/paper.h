@@ -71,6 +71,7 @@ public:
     QRectF selectionBounds() const;
     QJsonArray readStrokes(const QList<int> &ids) const;
     QImage strokeImage(const QList<int> &ids) const;
+    void paintForExport(QPainter &painter, const QRectF &target) const;
     int activeStrokeId() const {
         return down && (gestureTool==Tool::Pen || gestureTool==Tool::Marker) ? strokes.last().id : 0;
     }
@@ -89,6 +90,7 @@ private:
     QPainterPath pathFor(const Stroke &) const;
     QRectF visualBoundsFor(const Stroke &) const;
     void paintStroke(QPainter &, const Stroke &) const;
+    void paintStrokeInArea(QPainter &, const Stroke &, const QRectF &, qreal widthScale) const;
     void apply(QEvent::Type phase, QPointF pos, Sample sample, bool eraser);
     void clearSelection();
     void remember();

@@ -156,6 +156,10 @@ int main(int argc, char **argv) {
         verify(cropped && qAbs(cropped->pageMillimeters.width() - 139.7) < .02 &&
                qAbs(cropped->pageMillimeters.height() - 197.202) < .03,
                "cropped PDF page keeps the crop box dimensions");
+        auto *addBlank = action(desk, "添加下一页");
+        verify(addBlank != nullptr, "normal UI exposes blank-page insertion");
+        addBlank->trigger();
+        app.processEvents();
         verifyFileDialog(desk, "保存笔记…", notebookPath, "the single-file PDF notebook is saved");
         notebookPathForTest = notebookPath;
         verify(QFile::remove(sourcePath), "fresh temporary original is removed");
@@ -167,7 +171,7 @@ int main(int argc, char **argv) {
     QFile portableFile(notebookPathForTest);
     verify(portableFile.open(QIODevice::ReadOnly), "saved portable notebook can be read");
     auto expected = Notebook::fromJson(QJsonDocument::fromJson(portableFile.readAll()).object());
-    verify(expected && expected->embeddedPdf == source && expected->pages.size() == 4,
+    verify(expected && expected->embeddedPdf == source && expected->pages.size() == (notebookInput.isEmpty() ? 5 : 4),
            "notebook contains the exact original PDF bytes and page-source mappings");
 
     QList<Paper *> pages;
@@ -178,7 +182,8 @@ int main(int argc, char **argv) {
                 page->property("pageId").toString() == expectedPage.id) canvas = page;
         verify(canvas && canvas->property("sourcePdfPage").toInt() == expectedPage.sourcePdfPage,
                "each notebook page retains its ordered PDF source index");
-        verify(canvas && !canvas->sourcePagePng.isEmpty(), "each source page has a compressed real PDF render");
+        verify(canvas && (expectedPage.sourcePdfPage < 0 || !canvas->sourcePagePng.isEmpty()),
+               "each lecture source page has a compressed real PDF render");
         verify(canvas && canvas->strokes.size() == expectedPage.strokes.size(),
                "every annotated page matches its serialized page-local ink");
         if (canvas) {
@@ -192,10 +197,12 @@ int main(int argc, char **argv) {
                            "each mapped page retains its normalized sample coordinates");
             }
             QImage base;
-            verify(base.loadFromData(canvas->sourcePagePng, "PNG"), "source page render decodes on the destination");
-            verify(qAbs(qreal(base.width()) / base.height() -
-                        canvas->pageMillimeters.width() / canvas->pageMillimeters.height()) < .01,
-                   "rendered PDF base and writable page share the same aspect and normalized coordinate frame");
+            if (expectedPage.sourcePdfPage >= 0) {
+                verify(base.loadFromData(canvas->sourcePagePng, "PNG"), "source page render decodes on the destination");
+                verify(qAbs(qreal(base.width()) / base.height() -
+                            canvas->pageMillimeters.width() / canvas->pageMillimeters.height()) < .01,
+                       "rendered PDF base and writable page share the same aspect and normalized coordinate frame");
+            }
             pages.append(canvas);
         }
     }
@@ -297,7 +304,7 @@ int main(int argc, char **argv) {
     const QByteArray editedBytes = editedFile.readAll();
     editedFile.close();
     const auto edited = Notebook::fromJson(QJsonDocument::fromJson(editedBytes).object());
-    verify(edited && edited->embeddedPdf == source && edited->pages.size() == 4,
+    verify(edited && edited->embeddedPdf == source && edited->pages.size() == (notebookInput.isEmpty() ? 5 : 4),
            "save preserves the embedded PDF and all page-source mappings");
     bool persistedBrush = false;
     for (const auto &page : edited->pages) if (page.id == editedPage->property("pageId").toString() && !page.strokes.isEmpty()) {
@@ -309,6 +316,80 @@ int main(int argc, char **argv) {
         verify(edited->pages[i].sourcePdfPage == expected->pages[i].sourcePdfPage &&
                edited->pages[i].strokes.size() == pages[i]->strokes.size(),
                "save preserves each mapped page and its edited ink");
+    if (notebookInput.isEmpty()) {
+        const QString exportPath = qEnvironmentVariable("INKMATE_PDF_EXPORT_OUT",
+            QDir::temp().filePath("InkMate-16-mixed-sample-" + QUuid::createUuid().toString(QUuid::WithoutBraces) + ".pdf"));
+        QFile sourceBefore(notebookPathForTest);
+        verify(sourceBefore.open(QIODevice::ReadOnly), "source notebook is readable before PDF export");
+        const QByteArray sourceBytes = sourceBefore.readAll();
+        sourceBefore.close();
+        verifyFileDialog(desk, "导出批注 PDF…", exportPath, "normal UI exports the current notebook and its visible annotations");
+        QFile exported(exportPath);
+        verify(exported.open(QIODevice::ReadOnly) && exported.read(5) == "%PDF-",
+               "normal UI output is an ordinary PDF file");
+        exported.seek(0);
+        const QByteArray outputPdf = exported.readAll();
+        exported.close();
+        QFile sourceAfter(notebookPathForTest);
+        verify(sourceAfter.open(QIODevice::ReadOnly) && sourceAfter.readAll() == sourceBytes,
+               "export leaves the editable source notebook byte-for-byte unchanged");
+        QString verifyError;
+        const auto outputPages = PdfDocument::render(outputPdf, &verifyError);
+        verify(outputPages && outputPages->size() == edited->pages.size(),
+               "independent PDFium reader parses every exported page");
+        for (int i = 0; i < edited->pages.size(); ++i)
+            verify(qAbs(outputPages->at(i).sizeMillimeters.width()-edited->pages[i].millimeters.width()) < .15 &&
+                   qAbs(outputPages->at(i).sizeMillimeters.height()-edited->pages[i].millimeters.height()) < .15,
+                   "independent PDFium page geometry matches the ordered notebook page");
+        QImage exportPage;
+        exportPage.loadFromData(outputPages->at(2).png, "PNG");
+        bool visibleAnnotation = false;
+        for (int y = qRound(exportPage.height()*.65); y < qRound(exportPage.height()*.75) && !visibleAnnotation; ++y)
+            for (int x = qRound(exportPage.width()*.29); x < qRound(exportPage.width()*.39); ++x) {
+                const QColor color = exportPage.pixelColor(x, y);
+                if (color.red() > color.green() * 1.3 && color.blue() > color.green() * 1.1) {
+                    visibleAnnotation = true;
+                    break;
+                }
+            }
+        verify(!exportPage.isNull() && exportPage.width() > 200 && exportPage.height() > 200 && visibleAnnotation,
+               "independent reader renders colored ink within its expected normalized mark region");
+
+        const auto sourcePages = PdfDocument::render(source, &verifyError);
+        verify(sourcePages && sourcePages->size() == 4, "independent renderer can inspect source alignment");
+        QImage sourcePage;
+        sourcePage.loadFromData(sourcePages->at(2).png, "PNG");
+        QRect greenBounds;
+        for (int y = 0; y < sourcePage.height(); ++y)
+            for (int x = 0; x < sourcePage.width(); ++x) {
+                const QColor color = sourcePage.pixelColor(x, y);
+                if (color.green() > color.red()*1.25 && color.green() > color.blue()*1.1)
+                    greenBounds |= QRect(x, y, 1, 1);
+            }
+        verify(!greenBounds.isEmpty(), "source lecture's known green figure provides an alignment marker");
+        const QPoint sourceCenter = greenBounds.center();
+        const QPoint outputCenter(qRound(qreal(sourceCenter.x())/sourcePage.width()*exportPage.width()),
+                                  qRound(qreal(sourceCenter.y())/sourcePage.height()*exportPage.height()));
+        const QColor aligned = exportPage.pixelColor(outputCenter);
+        verify(aligned.green() > aligned.red()*1.25 && aligned.green() > aligned.blue()*1.1,
+               "exported lecture figure remains at the same normalized source position");
+
+        const QString pdfInfoPath = QStandardPaths::findExecutable("pdfinfo");
+        if (!pdfInfoPath.isEmpty()) {
+            QProcess pdfInfo;
+            pdfInfo.start(pdfInfoPath, {"-f", "1", "-l", "5", "-box", exportPath});
+            verify(pdfInfo.waitForStarted() && pdfInfo.waitForFinished() && pdfInfo.exitCode() == 0,
+                   "optional Poppler check parses page boxes");
+            const QByteArray metadata = pdfInfo.readAllStandardOutput();
+            verify(metadata.count("MediaBox:") == 5 &&
+                   metadata.contains("Page    1 MediaBox:      0.00     0.00   595.00   842.00") &&
+                   metadata.contains("Page    2 MediaBox:      0.00     0.00   842.00   595.00") &&
+                   metadata.contains("Page    3 MediaBox:      0.00     0.00   792.00   612.00") &&
+                   metadata.contains("Page    4 MediaBox:      0.00     0.00   396.00   559.00") &&
+                   metadata.contains("Page    5 MediaBox:      0.00     0.00   396.00   559.00"),
+                   "Poppler MediaBoxes preserve ordered mixed sizes and page origin");
+        }
+    }
     const QString notebookOutput = qEnvironmentVariable("INKMATE_PDF_NOTEBOOK_OUT");
     if (!notebookOutput.isEmpty()) {
         QDir().mkpath(QFileInfo(notebookOutput).absolutePath());
