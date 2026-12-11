@@ -40,6 +40,11 @@ add_executable(InkMatePrototype MACOSX_BUNDLE WIN32 main.cpp paper.cpp liveconte
 target_link_libraries(InkMatePrototype PRIVATE Qt6::Widgets Qt6::Network)
 target_link_libraries(InkMatePrototype PRIVATE InkMateBuildMetadata)
 set_target_properties(InkMatePrototype PROPERTIES MACOSX_BUNDLE_BUNDLE_NAME "墨伴")
+if(APPLE)
+    set_target_properties(InkMatePrototype PROPERTIES INSTALL_RPATH "@executable_path/../Frameworks")
+elseif(UNIX)
+    set_target_properties(InkMatePrototype PROPERTIES INSTALL_RPATH "$ORIGIN/../lib")
+endif()
 
 set(INKMATE_OCR_PYTHON "python3" CACHE STRING "Python interpreter with rapidocr and onnxruntime")
 target_compile_definitions(InkMatePrototype PRIVATE OCR_PYTHON="${INKMATE_OCR_PYTHON}")

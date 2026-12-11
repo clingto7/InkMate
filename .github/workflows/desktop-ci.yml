@@ -81,22 +81,40 @@ jobs:
               app=staging/InkMatePrototype.app/Contents/MacOS/InkMatePrototype
               ;;
             Windows)
-              cp "$qt_root/plugins/platforms/qoffscreen.dll" staging/bin/platforms/
+              cp "$qt_root/plugins/platforms/qoffscreen.dll" staging/plugins/platforms/
               test -f staging/bin/Qt6Widgets.dll
-              test -f staging/bin/platforms/qwindows.dll
-              test -f staging/bin/platforms/qoffscreen.dll
+              test -f staging/plugins/platforms/qwindows.dll
+              test -f staging/plugins/platforms/qoffscreen.dll
               app=staging/bin/InkMatePrototype.exe
               ;;
             Linux)
-              mkdir -p staging/share/qt/plugins/platforms
-              cp "$qt_root/plugins/platforms/libqoffscreen.so" staging/share/qt/plugins/platforms/
+              mkdir -p staging/plugins/platforms
+              cp "$qt_root/plugins/platforms/libqxcb.so" staging/plugins/platforms/
+              cp "$qt_root/plugins/platforms/libqoffscreen.so" staging/plugins/platforms/
+              cp -L "$qt_root/lib/libQt6XcbQpa.so.6" staging/lib/
+              printf '[Paths]\nPrefix=..\nPlugins=plugins\n' > staging/bin/qt.conf
               find staging -name 'libQt6Widgets.so*' -print -quit | grep -q .
-              find staging -path '*/platforms/libqxcb.so' -print -quit | grep -q .
-              test -f staging/share/qt/plugins/platforms/libqoffscreen.so
+              test -f staging/lib/libQt6XcbQpa.so.6
+              test -f staging/plugins/platforms/libqxcb.so
+              test -f staging/plugins/platforms/libqoffscreen.so
               app=staging/bin/InkMatePrototype
+              readelf -d "$app" | grep -F '$ORIGIN/../lib'
               ;;
           esac
 
+          for variable in QT_ROOT_DIR QT_PLUGIN_PATH QT_QPA_PLATFORM_PLUGIN_PATH QML2_IMPORT_PATH LD_LIBRARY_PATH DYLD_LIBRARY_PATH DYLD_FRAMEWORK_PATH; do
+            unset "$variable"
+          done
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            path_without_qt=""
+            IFS=: read -ra path_entries <<< "$PATH"
+            for path_entry in "${path_entries[@]}"; do
+              [ "$path_entry" = "$qt_root/bin" ] && continue
+              path_without_qt="${path_without_qt:+$path_without_qt:}$path_entry"
+            done
+            PATH="$path_without_qt"
+            export PATH
+          fi
           version="$(sed -n 's/^version=//p' staging/build-info.txt)"
           commit="$(sed -n 's/^commit=//p' staging/build-info.txt)"
           channel="$(sed -n 's/^channel=//p' staging/build-info.txt)"
