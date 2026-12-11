@@ -2,6 +2,7 @@ name: Desktop preview release
 
 on:
   push:
+    branches: ['verify/classroom-packages']
     tags: ['v*']
 
 permissions:
@@ -22,8 +23,129 @@ jobs:
     permissions:
       contents: read
 
+  windows-classroom-lecture:
+    needs: [windows]
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: inkmate-windows-x64-${{ github.sha }}
+          path: package
+      - name: Install actual Windows x64 artifact and verify classroom dropout
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = Get-ChildItem package -Filter '*.zip' | Select-Object -First 1
+          if (-not $archive) { throw 'Windows x64 package artifact is missing' }
+          $packageHash = (Get-FileHash $archive.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          $unpack = Join-Path $env:RUNNER_TEMP 'classroom-package'
+          Expand-Archive $archive.FullName $unpack -Force
+          $installer = Join-Path $unpack 'InkMate/Install-InkMate.ps1'
+          $installRoot = Join-Path $env:LOCALAPPDATA 'Programs/InkMate-ClassroomAcceptance'
+          $installed = Join-Path $installRoot 'bin/InkMatePrototype.exe'
+          $python = Join-Path $installRoot 'bin/ocr-runtime/python.exe'
+          $runtimeVersionsPath = Join-Path $installRoot 'bin/ocr-runtime/runtime-versions.txt'
+          $scratch = Join-Path $env:RUNNER_TEMP 'classroom-lecture-scratch'
+          $fixture = Join-Path $env:GITHUB_WORKSPACE 'tests/fixtures/classroom-lecture-six-pages.inkmate'
+          $evidencePath = Join-Path $scratch 'classroom-verification.json'
+          $outputPdf = Join-Path $scratch 'lecture-annotated.pdf'
+          $modifiedNotebook = Join-Path $scratch 'lecture-copy.inkmate'
+          $stdout = Join-Path $env:RUNNER_TEMP 'classroom-verification.stdout.log'
+          $stderr = Join-Path $env:RUNNER_TEMP 'classroom-verification.stderr.log'
+          $group = "InkMate classroom dropout $env:GITHUB_RUN_ID $env:GITHUB_RUN_ATTEMPT"
+          $process = $null
+          New-Item -ItemType Directory -Force $scratch | Out-Null
+          try {
+            & (Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe') -NoProfile -ExecutionPolicy Bypass -File $installer -InstallRoot $installRoot
+            if ($LASTEXITCODE -ne 0) { throw 'Installing the uploaded Windows x64 package failed' }
+            $buildInfo = Get-Content (Join-Path $installRoot 'build-info.txt') -Raw
+            $version = [regex]::Match($buildInfo, '(?m)^version=(.+)$').Groups[1].Value.Trim()
+            $commit = [regex]::Match($buildInfo, '(?m)^commit=(.+)$').Groups[1].Value.Trim()
+            $channel = [regex]::Match($buildInfo, '(?m)^channel=(.+)$').Groups[1].Value.Trim()
+            if ($env:GITHUB_REF_TYPE -eq 'tag' -and $version -ne ($env:GITHUB_REF_NAME -replace '^v', '')) { throw "Installed package version did not match tag: $version" }
+            if ($commit -ne $env:GITHUB_SHA) { throw "Installed package commit mismatch: $commit" }
+            if ($channel -ne 'preview') { throw "Installed package is not preview channel: $channel" }
+            if (-not (Test-Path $runtimeVersionsPath)) { throw 'Installed private runtime version manifest is missing' }
+            $runtimeVersions = Get-Content $runtimeVersionsPath -Raw
+            foreach ($expected in @('rapidocr=3.10.1', 'onnxruntime=1.32.0', 'pypdfium2=5.15.2', 'architecture=AMD64')) {
+              if ($runtimeVersions -notmatch ('(?m)^' + [regex]::Escape($expected) + '$')) { throw "Installed private runtime version mismatch: $expected" }
+            }
+            if ($runtimeVersions -notmatch '(?m)^runtime=Python 3\.11\.9$') { throw 'Installed private Python version was not 3.11.9' }
+            if (-not (Test-Path $fixture) -or (Get-Item $fixture).Length -ne 40248) { throw 'Provenanced six-page fixture is missing or has the wrong size' }
+            $fixtureHash = (Get-FileHash $fixture -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($fixtureHash -ne '3cd9de3b648bad935039514190b16b1bac98f05e8b9a5ab495dfa5a968f90726') { throw "Fixture provenance hash mismatch: $fixtureHash" }
+
+            # Start the installed GUI normally and wait for its first-ink marker before cutting network.
+            $arguments = @('--verify-classroom-lecture', "`"$fixture`"", "`"$scratch`"")
+            $process = Start-Process -FilePath $installed -ArgumentList $arguments -PassThru -WorkingDirectory (Join-Path $installRoot 'bin') -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+            $deadline = [DateTime]::UtcNow.AddSeconds(120)
+            $marker = $null
+            while ([DateTime]::UtcNow -lt $deadline) {
+              if (Test-Path $evidencePath) {
+                try { $marker = Get-Content $evidencePath -Raw | ConvertFrom-Json } catch { $marker = $null }
+                if ($marker -and $marker.phase -eq 'awaiting_network_cut') { break }
+              }
+              $process.Refresh()
+              if ($process.HasExited) { throw "Classroom verifier exited before network-cut marker (exit $($process.ExitCode))" }
+              Start-Sleep -Milliseconds 250
+            }
+            if (-not $marker -or $marker.phase -ne 'awaiting_network_cut') { throw 'Timed out waiting for first-ink awaiting_network_cut marker' }
+
+            New-NetFirewallRule -DisplayName "$group app" -Group $group -Direction Outbound -Program $installed -Action Block | Out-Null
+            New-NetFirewallRule -DisplayName "$group python" -Group $group -Direction Outbound -Program $python -Action Block | Out-Null
+            $rules = @(Get-NetFirewallRule -Group $group -Direction Outbound -Enabled True -Action Block)
+            if ($rules.Count -ne 2) { throw "Expected two active outbound deny rules; found $($rules.Count)" }
+            $activePrograms = @($rules | Get-NetFirewallApplicationFilter | ForEach-Object { [IO.Path]::GetFullPath($_.Program).ToLowerInvariant() } | Sort-Object -Unique)
+            $expectedPrograms = @([IO.Path]::GetFullPath($installed).ToLowerInvariant(), [IO.Path]::GetFullPath($python).ToLowerInvariant()) | Sort-Object -Unique
+            if (Compare-Object $expectedPrograms $activePrograms) { throw "Active firewall program filters differ: $($activePrograms -join ', ')" }
+
+            Set-Content -Path (Join-Path $scratch 'continue') -Value 'network-cut-verified' -NoNewline
+            if (-not $process.WaitForExit(180000)) { $process.Kill(); throw 'Classroom lecture verifier exceeded 180 second completion bound' }
+            $process.Refresh()
+            Get-Content $stderr
+            Get-Content $stdout
+            if ($process.ExitCode -ne 0) { throw "Classroom lecture verifier exited with $($process.ExitCode)" }
+            $evidence = Get-Content $evidencePath -Raw | ConvertFrom-Json
+            if (-not $evidence.ok -or $evidence.phase -ne 'complete') { throw 'Classroom evidence did not finish with ok=true and phase=complete' }
+            if ($evidence.version -ne $version -or $evidence.commit -ne $commit.Substring(0,12)) { throw 'Classroom app version/commit evidence differs from installed package metadata' }
+            if (-not $evidence.networkCutWaitReleased -or -not $evidence.originalInputUnchanged) { throw 'Dropout continuation or original-input integrity was not established' }
+            if ($evidence.exportPages -ne 6 -or -not $evidence.annotationVisibleInPdf -or -not $evidence.sourceStillEditable) { throw 'Six-page annotated PDF or editable source notebook acceptance failed' }
+            if (-not (Test-Path $outputPdf) -or -not (Test-Path $modifiedNotebook)) { throw 'Expected enriched PDF or modified editable notebook is missing' }
+            $evidence | Add-Member -NotePropertyName packageName -NotePropertyValue $archive.Name
+            $evidence | Add-Member -NotePropertyName packageSha256 -NotePropertyValue $packageHash
+            $evidence | Add-Member -NotePropertyName fixtureSha256 -NotePropertyValue $fixtureHash
+            $evidence | Add-Member -NotePropertyName privateRuntimeVersions -NotePropertyValue ($runtimeVersions -split "`r?`n" | Where-Object { $_ })
+            $evidence | Add-Member -NotePropertyName os -NotePropertyValue ((Get-CimInstance Win32_OperatingSystem).Caption + ' ' + [Environment]::OSVersion.Version)
+            $evidence | Add-Member -NotePropertyName architecture -NotePropertyValue ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString())
+            $evidence | Add-Member -NotePropertyName workflowRunUrl -NotePropertyValue "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+            $evidence | ConvertTo-Json -Depth 10 | Set-Content $evidencePath
+            Get-Content $evidencePath
+          } finally {
+            if ($process) {
+              $process.Refresh()
+              if (-not $process.HasExited) { $process.Kill() }
+            }
+            Get-NetFirewallRule -Group $group -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+          }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: inkmate-windows-x64-classroom-evidence-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/classroom-lecture-scratch/classroom-verification.json
+            ${{ runner.temp }}/classroom-lecture-scratch/lecture-annotated.pdf
+            ${{ runner.temp }}/classroom-lecture-scratch/lecture-copy.inkmate
+            ${{ runner.temp }}/classroom-verification.stdout.log
+            ${{ runner.temp }}/classroom-verification.stderr.log
+          if-no-files-found: warn
+          retention-days: 14
+
   publish:
-    needs: [macos, windows, ubuntu]
+    needs: [macos, windows, ubuntu, windows-classroom-lecture]
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     permissions:
       actions: read

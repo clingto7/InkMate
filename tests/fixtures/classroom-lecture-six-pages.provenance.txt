@@ -1,0 +1,6 @@
+Source: /tmp/inkmate15-six-pages-final.inkmate
+Created by: final Mac UI save of the synthetic six-page lecture notebook for InkMate issue #15, supplied for issue #19-dropout acceptance.
+Original PDF: not included; lecture pages are embedded in the .inkmate notebook.
+Size: 40248 bytes
+SHA-256: 3cd9de3b648bad935039514190b16b1bac98f05e8b9a5ab495dfa5a968f90726
+Expected page source order: [0, 1, 2, -1, -1, 3]
