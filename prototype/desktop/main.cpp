@@ -53,6 +53,8 @@ class Desk : public QMainWindow {
     QMap<QString, QStringList> threads;
     QToolBar *tools = new QToolBar("写画工具",this);
     BrushPanel *brushes = nullptr;
+    QLabel *toolStatus = nullptr;
+    QAction *brushPanelAction = nullptr;
     QList<QAction*> implements;
     Notebook notebook = Notebook::create();
     QScrollArea *pagesView = new QScrollArea;
@@ -478,6 +480,21 @@ protected:
         int index=1; for(int i=0;i<notebook.pages.size();++i) if(notebook.pages[i].id==pageId) index=i+1;
         status->setText(QString("%1     ·     第 %2 页 / %3 页     ·     %4 笔     ·     圈中 %5 笔")
             .arg(activePaper->inputStatus).arg(index).arg(notebook.pages.size()).arg(activePaper->strokes.size()).arg(activePaper->selection.size()));
+        if(toolStatus) {
+            QString name;
+            switch(activePaper->tool) {
+            case Tool::Pen: name="钢笔"; break;
+            case Tool::Marker: name="荧光笔"; break;
+            case Tool::Eraser: name="整笔擦"; break;
+            case Tool::Lasso: name="圈选"; break;
+            }
+            const auto appearance=brushes->appearance(activePaper->tool);
+            const QString brush=(activePaper->tool==Tool::Pen || activePaper->tool==Tool::Marker)
+                ? QString(" · %1 · %2 px").arg(appearance.color.name(QColor::HexRgb)).arg(appearance.width,0,'f',1)
+                : QString();
+            toolStatus->setText("当前工具："+name+brush);
+            toolStatus->setToolTip(toolStatus->text());
+        }
         if (!context->error().isEmpty()) status->setText(status->text()+"     ·     "+context->error());
         undoAction->setEnabled(activePaper->canUndo()); redoAction->setEnabled(activePaper->canRedo());
     }
@@ -577,7 +594,7 @@ public:
             shortcutActions.insert(id,action);
         };
         auto addTool = [&](QString label,QString key,Tool mode,QString id) {
-            QAction *a=tools->addAction(label); a->setCheckable(true); registerShortcut(a,id,key);
+            QAction *a=tools->addAction(label); a->setObjectName("tool_"+id); a->setCheckable(true); registerShortcut(a,id,key);
             group->addAction(a); implements.append(a);
             connect(a,&QAction::triggered,this,[this,mode]{
                 for(auto *widget:pagesContainer->findChildren<QWidget*>()) if(auto *canvas=dynamic_cast<Paper*>(widget)) canvas->tool=mode;
@@ -586,6 +603,7 @@ public:
                     for(auto *widget:pagesContainer->findChildren<QWidget*>())
                         if(auto *canvas=dynamic_cast<Paper*>(widget)) canvas->brushAppearance=brushes->appearance(mode);
                 }
+                refresh();
             });
         };
         addTool("钢笔","P",Tool::Pen,"pen"); addTool("荧光笔","H",Tool::Marker,"marker");
@@ -613,10 +631,24 @@ public:
         auto desk=new QWidget; desk->setObjectName("desk"); setCentralWidget(desk);
         auto column=new QVBoxLayout(desk); column->setContentsMargins(22,16,22,10);
         brushes=new BrushPanel(desk);
+        brushes->setVisible(false);
+        brushPanelAction=tools->addAction("笔触设置");
+        brushPanelAction->setObjectName("toggleBrushPanel");
+        brushPanelAction->setCheckable(true);
+        brushPanelAction->setToolTip("展开笔触设置");
+        connect(brushPanelAction,&QAction::toggled,this,[this](bool open){
+            brushes->setVisible(open);
+            brushPanelAction->setText(open?"收起笔触":"笔触设置");
+            brushPanelAction->setToolTip(open?"收起笔触设置":"展开笔触设置");
+        });
+        toolStatus=new QLabel; toolStatus->setObjectName("toolStatus");
+        toolStatus->setAccessibleName("当前工具和笔触");
+        toolStatus->setMinimumWidth(210);
         paper->brushAppearance=brushes->appearance(Tool::Pen);
         brushes->appearanceChanged=[this](Tool tool,BrushAppearance appearance){
             for(auto *widget:pagesContainer->findChildren<QWidget*>())
                 if(auto *canvas=dynamic_cast<Paper*>(widget)) if(canvas->tool==tool) canvas->brushAppearance=appearance;
+            refresh();
         };
         auto head=new QHBoxLayout;
         auto title=new QLabel("墨伴   /   草稿纸"); title->setObjectName("docTitle");
@@ -659,7 +691,7 @@ public:
             const Qt::ToolBarArea positions[]={Qt::TopToolBarArea,Qt::LeftToolBarArea,Qt::BottomToolBarArea};
             addToolBar(positions[i],tools); refresh();
         });
-        head->addWidget(layoutChoice); column->addLayout(head);
+        head->addWidget(layoutChoice); head->addWidget(toolStatus); column->addLayout(head);
         column->addWidget(brushes);
         auto body=new QHBoxLayout; body->setSpacing(12); column->addLayout(body,1);
         pagesContainer->setObjectName("notebookPages"); pagesLayout=new QVBoxLayout(pagesContainer); pagesLayout->setContentsMargins(16,12,16,12); pagesLayout->setSpacing(16);

@@ -231,6 +231,7 @@ jobs:
             if ($commit -ne $env:GITHUB_SHA) { throw "Installed package metadata did not match the source commit" }
             $stdout = Join-Path $env:RUNNER_TEMP 'offline-ocr.stdout.json'
             $stderr = Join-Path $env:RUNNER_TEMP 'offline-ocr.stderr.log'
+            $env:INKMATE_REQUIRE_BUNDLED_OCR = '1'
             $run = Start-Process -FilePath $installed -ArgumentList '--verify-offline-ocr' -PassThru -WorkingDirectory (Join-Path $installRoot 'bin') -RedirectStandardOutput $stdout -RedirectStandardError $stderr
             if (-not $run.WaitForExit(90000)) { $run.Kill(); throw 'Offline verifier timed out' }
             $run.Refresh()
@@ -241,6 +242,21 @@ jobs:
             if ($evidence.version -ne $version -or $evidence.commit -ne $commit.Substring(0,12) -or -not $evidence.activeStrokeObserved) { throw "Installed build metadata or active stroke evidence did not match" }
             if ([string]::IsNullOrWhiteSpace($evidence.transcription)) { throw 'Offline verifier reported empty transcription on stdout' }
             if ($evidence.window -ne 'normal') { throw "Verifier did not use the normal Qt GUI path: $($evidence | ConvertTo-Json -Compress)" }
+            $classroomStdout = Join-Path $env:RUNNER_TEMP 'classroom-notebook.stdout.json'
+            $classroomStderr = Join-Path $env:RUNNER_TEMP 'classroom-notebook.stderr.log'
+            $env:INKMATE_REQUIRE_BUNDLED_OCR = '1'
+            $classroomRun = Start-Process -FilePath $installed -ArgumentList '--verify-classroom-notebook' -PassThru -WorkingDirectory (Join-Path $installRoot 'bin') -RedirectStandardOutput $classroomStdout -RedirectStandardError $classroomStderr
+            if (-not $classroomRun.WaitForExit(90000)) { $classroomRun.Kill(); throw 'Classroom notebook verifier timed out' }
+            $classroomRun.Refresh()
+            Get-Content $classroomStderr
+            Get-Content $classroomStdout
+            if ($classroomRun.ExitCode -ne 0) { throw "Installed classroom verifier exit code $($classroomRun.ExitCode)" }
+            $classroom = Get-Content $classroomStdout -Raw | ConvertFrom-Json
+            if ($classroom.version -ne $version -or $classroom.commit -ne $commit.Substring(0,12)) { throw 'Classroom verifier version or commit did not match installed package metadata' }
+            if ($env:GITHUB_REF_TYPE -eq 'tag' -and $classroom.version -ne ($env:GITHUB_REF_NAME -replace '^v', '')) { throw 'Classroom verifier version did not match tag' }
+            if ($classroom.mode -ne 'installed-app-independent-notebook' -or $classroom.ocrRuntime -ne 'bundled' -or $classroom.pages -ne 2 -or -not $classroom.paperSettingsRestored -or -not $classroom.inkRestored -or -not $classroom.reopened) { throw "Classroom notebook state was incomplete: $($classroom | ConvertTo-Json -Compress)" }
+            if ($classroom.ocrStatus -ne 'current' -or [string]::IsNullOrWhiteSpace($classroom.ocrText) -or $classroom.ocrRevision -ne $classroom.canvasRevision) { throw "Classroom OCR did not match the current canvas: $($classroom | ConvertTo-Json -Compress)" }
+            if ($classroom.window -ne 'normal') { throw 'Classroom verifier did not use the normal Qt GUI path' }
             $evidence | Add-Member -NotePropertyName packageSha256 -NotePropertyValue $packageHash
             $evidence | Add-Member -NotePropertyName packageName -NotePropertyValue $archive.Name
             $evidence | Add-Member -NotePropertyName os -NotePropertyValue ((Get-CimInstance Win32_OperatingSystem).Caption + " " + [Environment]::OSVersion.Version)
@@ -248,6 +264,14 @@ jobs:
             $evidence | Add-Member -NotePropertyName workflowRunUrl -NotePropertyValue "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
             $evidence | Add-Member -NotePropertyName workflowRef -NotePropertyValue $env:GITHUB_REF
             $evidence | ConvertTo-Json -Depth 10 | Set-Content $evidencePath
+            $classroomEvidencePath = Join-Path $env:RUNNER_TEMP 'classroom-notebook-evidence.json'
+            $classroom | Add-Member -NotePropertyName packageSha256 -NotePropertyValue $packageHash
+            $classroom | Add-Member -NotePropertyName packageName -NotePropertyValue $archive.Name
+            $classroom | Add-Member -NotePropertyName os -NotePropertyValue ((Get-CimInstance Win32_OperatingSystem).Caption + " " + [Environment]::OSVersion.Version)
+            $classroom | Add-Member -NotePropertyName architecture -NotePropertyValue ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString())
+            $classroom | Add-Member -NotePropertyName workflowRunUrl -NotePropertyValue "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+            $classroom | Add-Member -NotePropertyName workflowRef -NotePropertyValue $env:GITHUB_REF
+            $classroom | ConvertTo-Json -Depth 10 | Set-Content $classroomEvidencePath
             if (Select-String -Path $stderr -Pattern 'could not find the Qt platform plugin|no Qt platform plugin|from "offscreen"' -Quiet) { throw 'Qt normal windows platform plugin was not active' }
             Get-Content $evidencePath
           } finally {
@@ -261,5 +285,8 @@ jobs:
             ${{ runner.temp }}/offline-ocr-evidence.json
             ${{ runner.temp }}/offline-ocr.stdout.json
             ${{ runner.temp }}/offline-ocr.stderr.log
+            ${{ runner.temp }}/classroom-notebook-evidence.json
+            ${{ runner.temp }}/classroom-notebook.stdout.json
+            ${{ runner.temp }}/classroom-notebook.stderr.log
           if-no-files-found: warn
           retention-days: 14
