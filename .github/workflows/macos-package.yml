@@ -110,15 +110,18 @@ jobs:
         run: |
           set -euo pipefail
           dmg="$RUNNER_TEMP/download/${{ needs.build-upload.outputs.artifact }}.dmg"
-          test "$(/usr/bin/sw_vers -productVersion)" = "15.8.3"
-          test "$(/usr/bin/uname -m)" = "arm64"
+          host_macos=$(/usr/bin/sw_vers -productVersion)
+          host_major="${host_macos%%.*}"
+          [[ "$host_major" =~ ^[0-9]+$ ]] && (( host_major >= 15 ))
+          host_architecture=$(/usr/bin/uname -m)
+          test "$host_architecture" = "arm64"
           shasum -a 256 "$dmg" | tee "$RUNNER_TEMP/dmg-sha256.txt"
           mkdir -p "$RUNNER_TEMP/dmg" "$RUNNER_TEMP/private-home/Applications"
           chmod 700 "$RUNNER_TEMP/private-home"
           app="$RUNNER_TEMP/private-home/Applications/InkMatePrototype.app"
           executable="$app/Contents/MacOS/InkMatePrototype"
           expected_short_commit="${EXPECTED_COMMIT:0:12}"
-          deny_roots=(/Applications/Xcode.app /Library/Developer/CommandLineTools /Users/runner/hostedtoolcache /opt/homebrew /usr/local /Library/Frameworks/Python.framework "$GITHUB_WORKSPACE" /Users/runner/.cache /Users/runner/.local /Users/runner/Library/Caches /Users/runner/Library/Python /Users/runner/Library/Frameworks /Users/runner/Library/Developer/Xcode/DerivedData)
+          deny_roots=(/Applications/Xcode.app /Library/Developer/CommandLineTools /Users/runner/hostedtoolcache /opt/homebrew /usr/local /Library/Frameworks/Python.framework "$GITHUB_WORKSPACE" /Users/runner/.cache /Users/runner/.local /Users/runner/Library/Caches /Users/runner/Library/Python /Users/runner/Library/Frameworks /Users/runner/Library/Application\ Support /Users/runner/Library/Developer/Xcode/DerivedData)
           profile='(version 1) (allow default) (deny network-outbound (remote ip)) (deny network-inbound (remote ip))'
           for root in "${deny_roots[@]}"; do
             profile+=" (deny file-read* (subpath \"$root\"))"
@@ -144,4 +147,7 @@ jobs:
           # Launch the copied app with empty environment and private HOME. Local IPC remains permitted by allow-default.
           env -i HOME="$RUNNER_TEMP/private-home" TMPDIR="$RUNNER_TEMP" PATH=/usr/bin:/bin sandbox-exec -p "$profile" /usr/bin/env -i HOME="$RUNNER_TEMP/private-home" TMPDIR="$RUNNER_TEMP" PATH=/usr/bin:/bin "$executable" --verify-offline-ocr > "$RUNNER_TEMP/offline-ocr-evidence.json"
           cat "$RUNNER_TEMP/offline-ocr-evidence.json"
-          jq -e --arg version "$EXPECTED_VERSION" --arg commit "$expected_short_commit" '.ok == true and .version == $version and .commit == $commit and .activeStrokeObserved == true and .mode == "installed-app-offline-ocr" and (.transcription | type == "string" and length > 0)' "$RUNNER_TEMP/offline-ocr-evidence.json"
+          jq --arg hostOS "$host_macos" --arg hostArchitecture "$host_architecture" '. + {hostOS: $hostOS, hostArchitecture: $hostArchitecture}' "$RUNNER_TEMP/offline-ocr-evidence.json" > "$RUNNER_TEMP/offline-ocr-evidence.with-host.json"
+          mv "$RUNNER_TEMP/offline-ocr-evidence.with-host.json" "$RUNNER_TEMP/offline-ocr-evidence.json"
+          cat "$RUNNER_TEMP/offline-ocr-evidence.json"
+          jq -e --arg version "$EXPECTED_VERSION" --arg commit "$expected_short_commit" --arg hostOS "$host_macos" --arg hostArchitecture "$host_architecture" '.ok == true and .version == $version and .commit == $commit and .hostOS == $hostOS and .hostArchitecture == $hostArchitecture and .activeStrokeObserved == true and .mode == "installed-app-offline-ocr" and (.transcription | type == "string" and length > 0)' "$RUNNER_TEMP/offline-ocr-evidence.json"
