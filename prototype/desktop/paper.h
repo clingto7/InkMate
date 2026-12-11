@@ -19,6 +19,23 @@ struct Stroke {
     QList<Sample> samples;
 };
 
+struct NotebookPage {
+    QString id;
+    QSizeF millimeters{297, 210};
+    QString paper = "blank";
+    qreal gridSpacing = 8;
+    QList<Stroke> strokes;
+};
+
+struct Notebook {
+    QString id;
+    QString title = "独立笔记";
+    QList<NotebookPage> pages;
+    static Notebook create();
+    QJsonObject toJson() const;
+    static std::optional<Notebook> fromJson(const QJsonObject &object, QString *error = nullptr);
+};
+
 class Paper : public QWidget {
 public:
     explicit Paper(QWidget *parent = nullptr);
@@ -28,6 +45,9 @@ public:
     std::function<void()> selected;
     std::function<void(QPoint)> paletteRequested;
     QList<Stroke> strokes;
+    QSizeF pageMillimeters{297, 210};
+    QString paperStyle = "blank";
+    qreal gridSpacing = 8;
     QList<int> selection;
     QString inputStatus = "等待输入";
     void undo();
@@ -41,6 +61,7 @@ public:
     }
     bool canUndo() const { return !past.isEmpty(); }
     bool canRedo() const { return !future.isEmpty(); }
+    void setStrokes(const QList<Stroke> &value);
 protected:
     void paintEvent(QPaintEvent *) override;
     void mousePressEvent(QMouseEvent *) override;

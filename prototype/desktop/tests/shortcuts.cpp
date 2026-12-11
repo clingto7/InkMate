@@ -88,7 +88,19 @@ int main(int argc, char **argv) {
         app.processEvents();
         verify(paper(desk)->tool == Tool::Pen && activations == 2,
                "toolbar click selects pen through the same QAction once");
-        desk.close();
+
+        if (auto *addPage=action(desk,"添加下一页")) addPage->trigger();
+        app.processEvents();
+        Paper *secondPage=nullptr;
+        for(auto *widget:desk.findChildren<QWidget*>())
+            if(auto *canvas=dynamic_cast<Paper*>(widget); canvas && canvas!=paper(desk)) secondPage=canvas;
+        verify(secondPage,"notebook UI creates a second page for shortcut routing");
+        QFocusEvent focus(QEvent::FocusIn); QApplication::sendEvent(secondPage,&focus);
+        if(auto *marker=action(desk,"荧光笔")) marker->trigger();
+        QTest::keyClick(desk.windowHandle(),Qt::Key_F6);
+        app.processEvents();
+        verify(secondPage->tool==Tool::Pen && paper(desk)->tool==Tool::Pen,
+               "rebound shortcut updates the active page tool across the notebook");
     }
 
     {

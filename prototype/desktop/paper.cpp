@@ -1,26 +1,77 @@
 #include "paper.h"
+#include <QUuid>
+
+static QString newId() { return QUuid::createUuid().toString(QUuid::WithoutBraces); }
+static QString toolName(Tool tool) { return tool == Tool::Marker ? "marker" : "pen"; }
+static std::optional<Tool> parseTool(const QString &name) {
+    if (name == "pen") return Tool::Pen;
+    if (name == "marker") return Tool::Marker;
+    return {};
+}
+Notebook Notebook::create() {
+    Notebook n; n.id = newId();
+    NotebookPage p; p.id = newId(); n.pages.append(p); return n;
+}
+QJsonObject Notebook::toJson() const {
+    QJsonArray pageArray;
+    for (const auto &page : pages) {
+        QJsonArray strokeArray;
+        for (const auto &stroke : page.strokes) {
+            QJsonArray samples;
+            for (const auto &sample : stroke.samples) samples.append(QJsonObject{
+                {"x",sample.page.x()},{"y",sample.page.y()},{"timeMs",qint64(sample.time)},
+                {"pressure",sample.pressure ? QJsonValue(*sample.pressure) : QJsonValue(QJsonValue::Null)},
+                {"tiltX",sample.tilt.x()},{"tiltY",sample.tilt.y()},{"buttons",int(sample.buttons)}});
+            strokeArray.append(QJsonObject{{"id",stroke.id},{"tool",toolName(stroke.tool)},{"samples",samples}});
+        }
+        pageArray.append(QJsonObject{{"id",page.id},{"widthMm",page.millimeters.width()},
+            {"heightMm",page.millimeters.height()},{"paper",page.paper},{"gridSpacingMm",page.gridSpacing},
+            {"strokes",strokeArray}});
+    }
+    return {{"format","inkmate-notebook"},{"version",1},{"id",id},{"title",title},{"pages",pageArray}};
+}
+std::optional<Notebook> Notebook::fromJson(const QJsonObject &o, QString *error) {
+    auto fail = [&](QString message)->std::optional<Notebook>{ if(error)*error=message; return {}; };
+    if (o.value("format").toString()!="inkmate-notebook" || o.value("version").toInt()!=1)
+        return fail("Unsupported notebook format or version");
+    Notebook n; n.id=o.value("id").toString(); n.title=o.value("title").toString();
+    if(n.id.isEmpty() || !o.value("pages").isArray() || o.value("pages").toArray().isEmpty()) return fail("Notebook has no pages or identity");
+    QSet<QString> ids;
+    for(const auto &value:o.value("pages").toArray()) {
+        const auto p=value.toObject(); NotebookPage page;
+        page.id=p.value("id").toString(); page.millimeters={p.value("widthMm").toDouble(),p.value("heightMm").toDouble()};
+        page.paper=p.value("paper").toString(); page.gridSpacing=p.value("gridSpacingMm").toDouble(8);
+        if(page.id.isEmpty() || ids.contains(page.id) || page.millimeters.width()<=0 || page.millimeters.height()<=0 ||
+           (page.paper!="blank" && page.paper!="ruled" && page.paper!="grid")) return fail("Invalid page metadata");
+        ids.insert(page.id);
+        for(const auto &sv:p.value("strokes").toArray()) {
+            auto so=sv.toObject(); auto parsed=parseTool(so.value("tool").toString());
+            if(!parsed || !so.value("samples").isArray()) return fail("Invalid stroke");
+            Stroke stroke{so.value("id").toInt(),*parsed,{}};
+            for(const auto &pv:so.value("samples").toArray()) {
+                auto s=pv.toObject(); const qreal x=s.value("x").toDouble(), y=s.value("y").toDouble();
+                if(x<0 || x>1 || y<0 || y>1) return fail("Stroke sample outside page");
+                QJsonValue pressure=s.value("pressure");
+                stroke.samples.append({{x,y},quint64(s.value("timeMs").toInteger()),pressure.isDouble()?std::optional<qreal>(pressure.toDouble()):std::nullopt,
+                    {s.value("tiltX").toDouble(),s.value("tiltY").toDouble()},Qt::MouseButtons(s.value("buttons").toInt())});
+            }
+            if(!stroke.samples.isEmpty()) page.strokes.append(stroke);
+        }
+        n.pages.append(page);
+    }
+    return n;
+}
 
 Paper::Paper(QWidget *parent) : QWidget(parent) {
-    setMinimumSize(420, 290);
+    setMinimumSize(420, 297);
     setCursor(Qt::CrossCursor);
-    // Editable example: y = x, drawn as ordinary strokes.
-    const QList<QPolygonF> example = {
-        {{.13,.22},{.145,.25},{.16,.22}}, {{.16,.22},{.14,.28},{.13,.285}},
-        {{.19,.233},{.225,.233}}, {{.19,.249},{.225,.249}},
-        {{.253,.222},{.283,.258}}, {{.282,.222},{.251,.26}}
-    };
-    for (const auto &line : example) {
-        Stroke s{nextId++, Tool::Pen, {}};
-        for (auto p : line) s.samples.append({p, quint64(s.samples.size()*12), {}, {}, Qt::NoButton});
-        strokes.append(s);
-    }
 }
 
 QRectF Paper::inkArea() const {
-    // The logical sheet keeps its aspect ratio when the discussion panel opens.
-    const auto scale = qMin((width()-194)/800.0, (height()-28)/540.0);
-    return {18, 12, 800*scale, 540*scale};
+    const auto scale = qMin((width()-194)/pageMillimeters.width(), (height()-24)/pageMillimeters.height());
+    return {18, 12, pageMillimeters.width()*scale, pageMillimeters.height()*scale};
 }
+void Paper::setStrokes(const QList<Stroke> &value) { strokes=value; past.clear(); future.clear(); nextId=1; for(const auto &s:strokes) nextId=qMax(nextId,s.id+1); update(); }
 QPointF Paper::toWidget(QPointF p) const {
     const auto r = inkArea();
     return {r.left()+p.x()*r.width(), r.top()+p.y()*r.height()};
@@ -87,10 +138,12 @@ void Paper::paintEvent(QPaintEvent *) {
     const QRectF sheet(0, 0, ink.right()+176, ink.bottom()+16);
     p.fillRect(rect(), QColor("#e9ece5"));
     p.fillRect(sheet, QColor("#fffdf8"));
-    p.setPen(QPen(QColor("#e4e6dc"),1));
-    for (int y=42;y<ink.bottom();y+=32) p.drawLine(QPointF(18,y),QPointF(sheet.right()-12,y));
-    p.setPen(QColor("#d2bcb4"));
-    p.drawLine(QPointF(ink.right()+8,0),QPointF(ink.right()+8,sheet.bottom()));
+    if (paperStyle!="blank") {
+        p.setPen(QPen(QColor("#e4e6dc"),1));
+        const int step=qMax(4,qRound(gridSpacing*ink.width()/pageMillimeters.width()));
+        for (int y=qRound(ink.top()+step);y<ink.bottom();y+=step) p.drawLine(QPointF(ink.left(),y),QPointF(ink.right(),y));
+        if(paperStyle=="grid") for(int x=qRound(ink.left()+step);x<ink.right();x+=step) p.drawLine(QPointF(x,ink.top()),QPointF(x,ink.bottom()));
+    }
     p.setRenderHint(QPainter::Antialiasing);
     for (const auto &s : strokes) paintStroke(p,s);
     p.setPen(QPen(QColor("#38816e"),1.4,Qt::DashLine));
