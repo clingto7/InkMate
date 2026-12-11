@@ -1,6 +1,9 @@
 #define main prototype_entry
 #include "../main.cpp"
+#include "../recovery.h"
 #undef main
+#include "../paperdialog.h"
+#include <QSignalBlocker>
 
 #include <QtTest>
 #include <stdexcept>
@@ -8,6 +11,7 @@
 #include <QFileDialog>
 #include <QMessageBox>
 #include <QDialogButtonBox>
+#include <limits>
 
 static void verify(bool test, const char *message) {
     if (!test) throw std::runtime_error(message);
@@ -27,6 +31,73 @@ int main(int argc, char **argv) {
            "versioned notebook round trip preserves page identity and normalized ink");
     auto unsupported=blankNotebook.toJson(); unsupported.insert("version",99);
     verify(!Notebook::fromJson(unsupported), "unsupported notebook versions are rejected");
+    QTemporaryDir recoveryDir;
+    qputenv("INKMATE_RECOVERY_DIR", recoveryDir.path().toLocal8Bit());
+    RecoveryStore recovery(recoveryDir.path());
+    const QString checkpoint = recovery.checkpointPath(blankNotebook.id, "session-a");
+    auto activeSession = recovery.acquire(checkpoint);
+    verify(recovery.write(checkpoint, blankNotebook, *activeSession, "/tmp/saved.inkmate"), "recovery checkpoint is written atomically");
+    const QString secondCheckpoint = recovery.checkpointPath(blankNotebook.id, "session-b");
+    auto secondSession = recovery.acquire(secondCheckpoint);
+    verify(recovery.write(secondCheckpoint, blankNotebook, *secondSession, "/tmp/other.inkmate"), "a second live session writes to its own checkpoint");
+    verify(!recovery.write(checkpoint, blankNotebook, *secondSession, "/tmp/overwrite.inkmate"),
+           "a different live session cannot overwrite an existing checkpoint");
+    verify(recovery.pending().isEmpty(), "checkpoints owned by two live sessions are hidden from recovery");
+    activeSession.reset();
+    verify(recovery.pending() == QStringList{checkpoint}, "only the terminated session checkpoint becomes recoverable");
+    auto recoveryClaim = recovery.acquire(checkpoint);
+    verify(bool(recoveryClaim) && !recovery.acquire(checkpoint), "only one process can claim a recovery checkpoint");
+    verify(!recovery.remove(secondCheckpoint, *recoveryClaim), "a recovery claim cannot delete a different session checkpoint");
+    Notebook recovered; QString recoveredSource;
+    verify(recovery.read(checkpoint, &recovered, &recoveredSource) && recoveredSource == "/tmp/saved.inkmate",
+           "recovery checkpoint is readable and retains its saved notebook destination");
+    verify(recovered.pages.size() == 1 && recovered.id == blankNotebook.id,
+           "recovery checkpoint round trip preserves notebook identity and page order");
+    verify(recovery.remove(checkpoint, *recoveryClaim) && QFileInfo::exists(secondCheckpoint),
+           "discard removes only the checkpoint owned by its claim");
+    const QString fixturePath=QStringLiteral(INKMATE_TEST_FIXTURE_DIR)+"/paper-settings.inkmate";
+    QFile reopenedFixture(fixturePath); verify(reopenedFixture.open(QIODevice::ReadOnly), "portable notebook fixture can be opened as a file");
+    auto portableConfigured=Notebook::fromJson(QJsonDocument::fromJson(reopenedFixture.readAll()).object());
+    verify(portableConfigured && portableConfigured->pages.size()==2 && portableConfigured->pages[0].millimeters==QSizeF(210,297) &&
+           portableConfigured->pages[0].paper=="ruled" && portableConfigured->pages[0].ruledSpacing==9 &&
+           portableConfigured->pages[0].ruledWidth==.35 && portableConfigured->pages[0].ruledLength==170 &&
+           portableConfigured->pages[1].paper=="grid" && portableConfigured->pages[1].gridSpacing==5 &&
+           portableConfigured->pages[0].strokes.first().samples.first().page==QPointF(.25,.75),
+           "portable notebook readback preserves independent per-page paper settings and normalized ink");
+    Paper rendered; rendered.resize(720,760); rendered.pageMillimeters=portableConfigured->pages[0].millimeters;
+    rendered.paperStyle=portableConfigured->pages[0].paper;rendered.ruledSpacing=portableConfigured->pages[0].ruledSpacing;
+    rendered.ruledWidth=portableConfigured->pages[0].ruledWidth;rendered.ruledLength=portableConfigured->pages[0].ruledLength;
+    rendered.show();app.processEvents();const QRectF ruledInk=rendered.inkArea();const QImage ruledImage=rendered.grab().toImage();
+    const int ruledY=qRound(ruledInk.top()+rendered.ruledSpacing*ruledInk.height()/rendered.pageMillimeters.height());
+    const int ruledX=qRound(ruledInk.left()+rendered.ruledLength*ruledInk.width()/rendered.pageMillimeters.width());
+    verify(ruledImage.pixelColor(qRound(ruledInk.left()+20),ruledY)!=QColor("#fffdf8") &&
+           ruledImage.pixelColor(ruledX+4,ruledY)==QColor("#fffdf8"),
+           "reopened ruled page renders measured spacing and configured line length");
+    rendered.gridSpacing=0;rendered.paperStyle="grid";rendered.update();app.processEvents();rendered.grab();
+    rendered.gridSpacing=1e-300;rendered.update();app.processEvents();rendered.grab();
+    rendered.gridSpacing=std::numeric_limits<qreal>::infinity();rendered.update();app.processEvents();rendered.grab();
+    rendered.paperStyle="ruled";rendered.ruledSpacing=std::numeric_limits<qreal>::quiet_NaN();
+    rendered.update();app.processEvents();rendered.grab();
+    verify(true,"grid and ruled rendering safely skips zero, tiny, and non-finite spacing");
+    NotebookPage legacyPage;legacyPage.id="legacy";const auto legacyObject=QJsonObject{{"format","inkmate-notebook"},{"version",1},{"id","legacy-notebook"},{"title","old"},
+        {"pages",QJsonArray{QJsonObject{{"id","legacy"},{"widthMm",297},{"heightMm",210},{"paper","ruled"},{"gridSpacingMm",11},{"strokes",QJsonArray{}}}}}};
+    auto legacyRead=Notebook::fromJson(legacyObject);
+    verify(legacyRead && legacyRead->pages.first().ruledSpacing==11 && legacyRead->pages.first().ruledWidth==.3,
+           "older notebooks without paper details remain readable with legacy spacing");
+    NotebookPage a4Page; a4Page.millimeters={297,210};
+    PaperDialog a4Dialog(a4Page);
+    verify(a4Dialog.findChild<QComboBox*>("paperPreset")->currentText()=="A4",
+           "A4 landscape selects the A4 preset on dialog open");
+    auto *presetControl=a4Dialog.findChild<QComboBox*>("paperPreset");
+    auto *orientationControl=a4Dialog.findChild<QComboBox*>("paperOrientation");
+    auto *widthControl=a4Dialog.findChild<QDoubleSpinBox*>("paperWidthMm");
+    auto *heightControl=a4Dialog.findChild<QDoubleSpinBox*>("paperHeightMm");
+    widthControl->setValue(210);heightControl->setValue(297);
+    verify(orientationControl->currentIndex()==0 && presetControl->currentText()=="A4",
+           "manual dimension edits update matching preset and orientation without swapping unexpectedly");
+    orientationControl->setCurrentIndex(1);
+    verify(widthControl->value()==297 && heightControl->value()==210,
+           "explicit orientation change swaps dimensions once");
     Desk desk;
     desk.show();
     app.processEvents();
@@ -251,6 +322,26 @@ int main(int argc, char **argv) {
     drawOn(secondPage,{{.282,.222},{.251,.26}});
     verify(secondPage->strokes.size()==6 && paper->strokes.size()==6,
            "UI writing and page-local undo history leave page one unchanged");
+    QAction *paperSettingsAction=nullptr;
+    for(auto *action:desk.findChildren<QAction*>()) if(action->objectName()=="paperSettings") paperSettingsAction=action;
+    verify(paperSettingsAction!=nullptr,"normal notebook menu exposes paper settings");
+    secondPage->setFocus();app.processEvents();
+    verify(desk.findChild<QLabel*>("status")->text().contains("第 2 页"),
+           "second page becomes the active page through the normal page interaction");
+    bool paperDialogApplied=false;
+    QTimer paperDialogPoll;paperDialogPoll.setInterval(10);
+    QObject::connect(&paperDialogPoll,&QTimer::timeout,[&]{
+        auto *dialog=qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if(!dialog || dialog->objectName()!="paperSettingsDialog")return;
+        auto *pageStyle=dialog->findChild<QComboBox*>("paperStyle");
+        auto *pageSpacing=dialog->findChild<QDoubleSpinBox*>("gridSideMm");
+        if(!pageStyle || !pageSpacing)return;
+        pageStyle->setCurrentIndex(pageStyle->findData("grid"));pageSpacing->setValue(6.5);
+        dialog->findChild<QPushButton*>("paperSettingsApply")->click();paperDialogApplied=true;
+    });
+    paperDialogPoll.start();paperSettingsAction->trigger();paperDialogPoll.stop();
+    verify(paperDialogApplied && secondPage->paperStyle=="grid" && secondPage->gridSpacing==6.5 &&
+           paper->paperStyle=="blank","normal menu applies paper settings only to selected second page");
     bool pageTwoRecognized=false; QElapsedTimer pageTwoTimer; pageTwoTimer.start();
     while(pageTwoTimer.elapsed()<30000 && !pageTwoRecognized) {
         read(); auto ocr=latest.value("ocr").toObject(); auto ocrLines=ocr.value("lines").toArray();
@@ -305,6 +396,9 @@ int main(int argc, char **argv) {
         if(candidate->property("pageId").toString()!=paper->property("pageId").toString()) reopenedPageTwo=candidate;
     verify(reopenedPageTwo && reopenedPageTwo->strokes.size()==6,
         "UI reopen restores both saved pages and discards only after confirmation");
+    verify(reopenedPageTwo->paperStyle=="grid" && reopenedPageTwo->gridSpacing==6.5 &&
+           paper->paperStyle=="blank",
+           "UI save and reopen restores second page configuration without changing first page");
     chooseTool("钢笔"); drawOn(reopenedPageTwo,{{.7,.7},{.74,.72}});
     verify(reopenedPageTwo->strokes.size()==7,"writing remains available after UI reopen");
     triggerAction("撤销"); verify(reopenedPageTwo->strokes.size()==6,

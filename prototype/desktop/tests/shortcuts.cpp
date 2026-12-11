@@ -26,6 +26,8 @@ static Paper *paper(Desk &desk) {
 int main(int argc, char **argv) {
     QApplication app(argc, argv);
     QTemporaryDir settingsDir;
+    QTemporaryDir recoveryDir;
+    qputenv("INKMATE_RECOVERY_DIR", recoveryDir.path().toLocal8Bit());
     app.setOrganizationName("InkMate");
     app.setApplicationName("墨伴");
     QSettings::setDefaultFormat(QSettings::IniFormat);
