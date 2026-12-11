@@ -190,10 +190,11 @@ int main(int argc, char **argv) {
     QPushButton *ask = button("问墨伴");
     verify(ask->isVisible() && !paper->strokeImage(paper->selection).isNull(),
            "lasso displays a margin note with its selected ink");
+    auto *discussion = desk.findChild<QWidget *>("thread");
+    verify(discussion && !discussion->isVisible(), "discussion waits for an explicit request");
     QTest::mouseClick(ask, Qt::LeftButton);
     app.processEvents();
-    auto *discussion = desk.findChild<QWidget *>("thread");
-    verify(discussion && discussion->isVisible(), "asking opens the anchored discussion");
+    verify(discussion->isVisible(), "asking opens the anchored discussion");
     read();
     verify(latest.value("revision") == revisionBeforeLasso,
            "lasso and discussion do not change the OCR revision");
