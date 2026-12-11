@@ -115,12 +115,32 @@ int main(int argc, char **argv) {
     const QString sourcePath = temporary.filePath("fresh-original.pdf");
     const QString notebookPath = temporary.filePath("portable-lecture.inkmate");
     const QString notebookInput = qEnvironmentVariable("INKMATE_PDF_NOTEBOOK_IN");
+    bool insertedHandoff = false;
+    if (!notebookInput.isEmpty()) {
+        QFile handoff(notebookInput);
+        if (handoff.open(QIODevice::ReadOnly)) {
+            const auto candidate = Notebook::fromJson(QJsonDocument::fromJson(handoff.readAll()).object());
+            if (candidate && candidate->pages.size() == 6) {
+                const QList<int> expectedSources = {0, 1, 2, -1, -1, 3};
+                insertedHandoff = true;
+                for (int i = 0; i < expectedSources.size(); ++i)
+                    insertedHandoff = insertedHandoff && candidate->pages[i].sourcePdfPage == expectedSources[i];
+            }
+        }
+    }
     QByteArray source = sampleLecturePdf();
     const QString fixture = qEnvironmentVariable("INKMATE_PDF_FIXTURE");
     if (notebookInput.isEmpty() && !fixture.isEmpty()) {
         QFile input(fixture);
         verify(input.open(QIODevice::ReadOnly), "acceptance fixture can be read");
         source = input.readAll();
+    }
+    int expectedPageCount = 0;
+    if (notebookInput.isEmpty()) {
+        QString sourceError;
+        const auto sourcePages = PdfDocument::render(source, &sourceError);
+        verify(sourcePages.has_value(), "source lecture page count can be read for the acceptance flow");
+        expectedPageCount = sourcePages ? sourcePages->size() + 1 : 0;
     }
 
     Desk desk;
@@ -176,8 +196,18 @@ int main(int argc, char **argv) {
     const QByteArray portableBytes = portableFile.readAll();
     portableFile.close();
     auto expected = Notebook::fromJson(QJsonDocument::fromJson(portableBytes).object());
-    verify(expected && expected->embeddedPdf == source && expected->pages.size() == (notebookInput.isEmpty() ? 5 : 4),
+    verify(expected && expected->embeddedPdf == source &&
+           (insertedHandoff ? expected->pages.size() == 6 :
+            notebookInput.isEmpty() ? expected->pages.size() == expectedPageCount : expected->pages.size() == 4),
            "notebook contains the exact original PDF bytes and page-source mappings");
+    if (insertedHandoff) {
+        const QList<int> expectedSources = {0, 1, 2, -1, -1, 3};
+        for (int i = 0; i < expectedSources.size(); ++i)
+            verify(expected->pages[i].sourcePdfPage == expectedSources[i],
+                   "six-page handoff retains the lecture, derivation, lecture page order");
+        verify(expected->pages[3].strokes.size() == 10 && expected->pages[4].strokes.size() == 10,
+               "each inserted derivation page has all ten saved strokes before export");
+    }
 
     QList<Paper *> pages;
     for (const auto &expectedPage : expected->pages) {
@@ -364,7 +394,9 @@ int main(int argc, char **argv) {
     const QByteArray editedBytes = editedFile.readAll();
     editedFile.close();
     const auto edited = Notebook::fromJson(QJsonDocument::fromJson(editedBytes).object());
-    verify(edited && edited->embeddedPdf == source && edited->pages.size() == (notebookInput.isEmpty() ? 5 : 4),
+    verify(edited && edited->embeddedPdf == source &&
+           (insertedHandoff ? edited->pages.size() == 6 :
+            notebookInput.isEmpty() ? edited->pages.size() == expectedPageCount : edited->pages.size() == 4),
            "save preserves the embedded PDF and all page-source mappings");
     bool persistedBrush = false;
     for (const auto &page : edited->pages) if (page.id == editedPage->property("pageId").toString() && !page.strokes.isEmpty()) {
@@ -376,7 +408,7 @@ int main(int argc, char **argv) {
         verify(edited->pages[i].sourcePdfPage == expected->pages[i].sourcePdfPage &&
                edited->pages[i].strokes.size() == pages[i]->strokes.size(),
                "save preserves each mapped page and its edited ink");
-    if (notebookInput.isEmpty()) {
+    {
         const QString exportPath = qEnvironmentVariable("INKMATE_PDF_EXPORT_OUT",
             QDir::temp().filePath("InkMate-16-mixed-sample-" + QUuid::createUuid().toString(QUuid::WithoutBraces) + ".pdf"));
         QFile sourceBefore(notebookPathForTest);
@@ -401,6 +433,21 @@ int main(int argc, char **argv) {
             verify(qAbs(outputPages->at(i).sizeMillimeters.width()-edited->pages[i].millimeters.width()) < .15 &&
                    qAbs(outputPages->at(i).sizeMillimeters.height()-edited->pages[i].millimeters.height()) < .15,
                    "independent PDFium page geometry matches the ordered notebook page");
+        if (insertedHandoff && outputPages && outputPages->size() == 6) {
+            for (int pageIndex : {3, 4}) {
+                QImage derivationPage;
+                derivationPage.loadFromData(outputPages->at(pageIndex).png, "PNG");
+                int coloredPixels = 0;
+                for (int y = derivationPage.height() / 4; y < derivationPage.height() * 4 / 5; y += 3)
+                    for (int x = derivationPage.width() / 10; x < derivationPage.width() * 7 / 10; x += 3) {
+                        const QColor color = derivationPage.pixelColor(x, y);
+                        if (color.red() < 235 && color.green() < 235 && color.blue() < 235)
+                            ++coloredPixels;
+                    }
+                verify(!derivationPage.isNull() && coloredPixels >= 8,
+                       "PDF reader renders visible ink from every inserted derivation page");
+            }
+        }
         QImage exportPage;
         exportPage.loadFromData(outputPages->at(2).png, "PNG");
         bool visibleAnnotation = false;
@@ -459,19 +506,56 @@ int main(int argc, char **argv) {
         const QString pdfInfoPath = QStandardPaths::findExecutable("pdfinfo");
         if (!pdfInfoPath.isEmpty()) {
             QProcess pdfInfo;
-            pdfInfo.start(pdfInfoPath, {"-f", "1", "-l", "5", "-box", exportPath});
+            pdfInfo.start(pdfInfoPath, {"-f", "1", "-l", QString::number(edited->pages.size()), "-box", exportPath});
             verify(pdfInfo.waitForStarted() && pdfInfo.waitForFinished() && pdfInfo.exitCode() == 0,
                    "optional Poppler check parses page boxes");
             const QByteArray metadata = pdfInfo.readAllStandardOutput();
             verify(metadata.count("MediaBox:") == edited->pages.size(),
                    "Poppler reports a MediaBox for every exported page");
-            if (fixture.isEmpty())
+            if (fixture.isEmpty() && notebookInput.isEmpty())
                 verify(metadata.contains("Page    1 MediaBox:      0.00     0.00   595.00   842.00") &&
                        metadata.contains("Page    2 MediaBox:      0.00     0.00   842.00   595.00") &&
                        metadata.contains("Page    3 MediaBox:      0.00     0.00   792.00   612.00") &&
                        metadata.contains("Page    4 MediaBox:      0.00     0.00   396.00   559.00") &&
                        metadata.contains("Page    5 MediaBox:      0.00     0.00   396.00   559.00"),
                        "synthetic sample MediaBoxes preserve ordered mixed sizes and page origin");
+        }
+
+        Paper *postExportPage = insertedHandoff ? pages[3] : editedPage;
+        verify(postExportPage != nullptr, "an editable notebook page remains open after PDF export");
+        if (postExportPage) {
+            const int priorStrokeCount = postExportPage->strokes.size();
+            const QRectF area = postExportPage->inkArea();
+            const QPoint start(qRound(area.left() + .68 * area.width()),
+                               qRound(area.top() + .82 * area.height()));
+            const QPoint end(qRound(area.left() + .73 * area.width()),
+                             qRound(area.top() + .84 * area.height()));
+            postExportPage->setFocus();
+            QTest::mousePress(postExportPage, Qt::LeftButton, {}, start);
+            QTest::mouseMove(postExportPage, end);
+            QTest::mouseRelease(postExportPage, Qt::LeftButton, {}, end);
+            app.processEvents();
+            verify(postExportPage->strokes.size() == priorStrokeCount + 1,
+                   "a new stroke can be drawn after the PDF has been exported");
+            save->trigger();
+            app.processEvents();
+            QFile afterExportSave(notebookPathForTest);
+            verify(afterExportSave.open(QIODevice::ReadOnly),
+                   "source notebook remains readable after saving post-export ink");
+            const auto savedAfterExport = Notebook::fromJson(
+                QJsonDocument::fromJson(afterExportSave.readAll()).object());
+            afterExportSave.close();
+            bool postExportStrokePersisted = false;
+            if (savedAfterExport) {
+                for (const auto &page : savedAfterExport->pages)
+                    if (page.id == postExportPage->property("pageId").toString())
+                        postExportStrokePersisted = page.strokes.size() == priorStrokeCount + 1;
+            }
+            verify(postExportStrokePersisted,
+                   "the post-export stroke persists in the editable source notebook after normal UI save");
+            QFile exportedAfterSave(exportPath);
+            verify(exportedAfterSave.open(QIODevice::ReadOnly) && exportedAfterSave.readAll() == outputPdf,
+                   "saving post-export ink leaves the already-exported PDF bytes unchanged");
         }
     }
     const QString notebookOutput = qEnvironmentVariable("INKMATE_PDF_NOTEBOOK_OUT");
