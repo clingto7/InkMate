@@ -36,7 +36,9 @@ target_compile_definitions(InkMateBuildMetadata PRIVATE
     INKMATE_BUILD_CHANNEL="${INKMATE_BUILD_CHANNEL}"
 )
 
-add_executable(InkMatePrototype MACOSX_BUNDLE WIN32 main.cpp paper.cpp paperdialog.cpp livecontext.cpp privatepython.cpp)
+set(INKMATE_DESK_SOURCES paper.cpp brush.cpp paperdialog.cpp livecontext.cpp privatepython.cpp recovery.cpp)
+
+add_executable(InkMatePrototype MACOSX_BUNDLE WIN32 main.cpp ${INKMATE_DESK_SOURCES})
 target_link_libraries(InkMatePrototype PRIVATE Qt6::Widgets Qt6::Network)
 target_link_libraries(InkMatePrototype PRIVATE InkMateBuildMetadata)
 set_target_properties(InkMatePrototype PROPERTIES
@@ -58,7 +60,7 @@ qt_add_resources(InkMatePrototype ocr_worker PREFIX "/inkmate" FILES ocr.py)
 include(CTest)
 if(BUILD_TESTING)
     find_package(Qt6 REQUIRED COMPONENTS Test)
-    add_executable(InkMateRegression tests/regression.cpp paper.cpp paperdialog.cpp livecontext.cpp privatepython.cpp)
+    add_executable(InkMateRegression tests/regression.cpp ${INKMATE_DESK_SOURCES})
     target_link_libraries(InkMateRegression PRIVATE Qt6::Widgets Qt6::Network Qt6::Test InkMateBuildMetadata)
     target_compile_definitions(InkMateRegression PRIVATE OCR_PYTHON="${INKMATE_OCR_PYTHON}")
     target_compile_definitions(InkMateRegression PRIVATE INKMATE_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
@@ -66,16 +68,28 @@ if(BUILD_TESTING)
     add_test(NAME desktop-regression COMMAND InkMateRegression)
     set_tests_properties(desktop-regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+    add_executable(InkMateBrushesRegression tests/brushes.cpp paper.cpp brush.cpp)
+    target_link_libraries(InkMateBrushesRegression PRIVATE Qt6::Widgets Qt6::Test)
+    add_test(NAME desktop-brushes-regression COMMAND InkMateBrushesRegression)
+    set_tests_properties(desktop-brushes-regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
     add_executable(InkMateBuildMetadataTest tests/buildmetadata.cpp)
     target_link_libraries(InkMateBuildMetadataTest PRIVATE InkMateBuildMetadata)
     add_test(NAME build-metadata COMMAND InkMateBuildMetadataTest)
 
-    add_executable(InkMateShortcutsRegression tests/shortcuts.cpp paper.cpp paperdialog.cpp livecontext.cpp privatepython.cpp)
+    add_executable(InkMateShortcutsRegression tests/shortcuts.cpp ${INKMATE_DESK_SOURCES})
     target_link_libraries(InkMateShortcutsRegression PRIVATE Qt6::Widgets Qt6::Network Qt6::Test InkMateBuildMetadata)
     target_compile_definitions(InkMateShortcutsRegression PRIVATE OCR_PYTHON="${INKMATE_OCR_PYTHON}")
     qt_add_resources(InkMateShortcutsRegression ocr_worker PREFIX "/inkmate" FILES ocr.py)
     add_test(NAME desktop-shortcuts-regression COMMAND InkMateShortcutsRegression)
     set_tests_properties(desktop-shortcuts-regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    add_executable(InkMateRecoveryProcessTest tests/recovery_process.cpp ${INKMATE_DESK_SOURCES})
+    target_link_libraries(InkMateRecoveryProcessTest PRIVATE Qt6::Widgets Qt6::Network Qt6::Test InkMateBuildMetadata)
+    target_compile_definitions(InkMateRecoveryProcessTest PRIVATE OCR_PYTHON="${INKMATE_OCR_PYTHON}")
+    qt_add_resources(InkMateRecoveryProcessTest ocr_worker PREFIX "/inkmate" FILES ocr.py)
+    add_test(NAME desktop-recovery-process COMMAND InkMateRecoveryProcessTest)
+    set_tests_properties(desktop-recovery-process PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
 
 install(TARGETS InkMatePrototype
