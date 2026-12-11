@@ -6,7 +6,7 @@
 
 - Start with one focused learning scenario: handwritten problem solving and step-by-step tutoring.
 - Prototype on macOS with an off-the-shelf, screenless pen tablet; display the canvas and AI response on the Mac screen.
-- Target macOS, Windows and Linux desktops, starting Linux validation on Ubuntu. Read pen events through the operating system. Android tablets and iPad are later exploration targets.
+- Target macOS, Windows and Linux desktops, starting Linux validation on Ubuntu. Read pen events through the operating system. Mobile exploration starts with Android phones and tablets, followed by iPad.
 - Do not design custom tablet hardware or require custom firmware for the first prototype.
 - Validate with students using real coursework. Measure handwriting/formula capture, whether hints help learners continue independently, and whether the app supports a complete study loop.
 

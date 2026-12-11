@@ -4,4 +4,4 @@
 
 Deco 01 V3、官方驱动与 OpenTabletDriver 是可复现的测试组合。驱动切换工具和板键预设属于可选配套，应用的安装、书写和文件格式独立于具体驱动和硬件品牌。能收到系统笔输入的设备可参与兼容性测试；发布说明按实测列明平台、设备和输入能力。
 
-本决策扩展了[初始原型的验证范围](0001-product-direction.md)。后续移动端优先探索 Android，也保留 iPad 原生笔输入方向。
+本决策扩展了[初始原型的验证范围](0001-product-direction.md)。移动端首先探索 Android，覆盖手机和平板两种形态。iPad 与 Apple Pencil 的探索排在 Android 之后。
