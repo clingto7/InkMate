@@ -155,11 +155,15 @@ jobs:
         shell: pwsh
         run: python packaging/windows/package.py --version "${{ steps.version.outputs.value }}" --arch '${{ matrix.arch }}' --stage staging --runtime-source runtime-source --output "inkmate-windows-${{ matrix.arch }}-${{ github.sha }}.zip"
 
+      - name: Save embedded metadata with the package
+        shell: bash
+        run: mkdir -p "release-input/inkmate-windows-${{ matrix.arch }}-${{ steps.version.outputs.value }}" && cp "inkmate-windows-${{ matrix.arch }}-${{ github.sha }}.zip" "release-input/inkmate-windows-${{ matrix.arch }}-${{ steps.version.outputs.value }}/" && cp staging/build-info.txt "release-input/inkmate-windows-${{ matrix.arch }}-${{ steps.version.outputs.value }}/"
+
       - name: Upload package artifact
         uses: actions/upload-artifact@v4
         with:
           name: inkmate-windows-${{ matrix.arch }}-${{ github.sha }}
-          path: inkmate-windows-${{ matrix.arch }}-${{ github.sha }}.zip
+          path: release-input/inkmate-windows-${{ matrix.arch }}-${{ steps.version.outputs.value }}/
           if-no-files-found: error
           retention-days: 14
 
@@ -218,6 +222,12 @@ jobs:
             $buildInfo = Get-Content (Join-Path $installRoot 'build-info.txt') -Raw
             $version = [regex]::Match($buildInfo, '(?m)^version=(.+)$').Groups[1].Value.Trim()
             $commit = [regex]::Match($buildInfo, '(?m)^commit=(.+)$').Groups[1].Value.Trim()
+            $channel = [regex]::Match($buildInfo, '(?m)^channel=(.+)$').Groups[1].Value.Trim()
+            if ($env:GITHUB_REF_TYPE -eq 'tag') {
+              $expectedVersion = $env:GITHUB_REF_NAME -replace '^v', ''
+              if ($version -ne $expectedVersion) { throw "Installed version did not match tag: $version / $expectedVersion" }
+            }
+            if ($channel -ne 'preview') { throw "Installed build channel was not preview: $channel" }
             if ($commit -ne $env:GITHUB_SHA) { throw "Installed package metadata did not match the source commit" }
             $stdout = Join-Path $env:RUNNER_TEMP 'offline-ocr.stdout.json'
             $stderr = Join-Path $env:RUNNER_TEMP 'offline-ocr.stderr.log'
