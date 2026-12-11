@@ -379,6 +379,44 @@ int main(int argc, char **argv) {
         QTest::mouseRelease(canvas, Qt::LeftButton, {}, end);
         app.processEvents();
     };
+    auto drawUiStroke = [&](Paper *canvas, const QList<QPointF> &normalizedPath) {
+        const auto area = canvas->inkArea();
+        auto point = [&](QPointF normalized) {
+            return QPoint(qRound(area.left() + normalized.x() * area.width()),
+                          qRound(area.top() + normalized.y() * area.height()));
+        };
+        const QPoint start = point(normalizedPath.first());
+        QTest::mousePress(canvas, Qt::LeftButton, {}, start);
+        for (qsizetype i = 1; i < normalizedPath.size(); ++i)
+            QTest::mouseMove(canvas, point(normalizedPath[i]));
+        QTest::mouseRelease(canvas, Qt::LeftButton, {}, point(normalizedPath.last()));
+        app.processEvents();
+    };
+    auto drawDerivation = [&](Paper *canvas, bool secondFormula) {
+        if (!secondFormula) {
+            drawUiStroke(canvas, {{.15,.39},{.20,.49}});
+            drawUiStroke(canvas, {{.15,.49},{.20,.39}});
+            drawUiStroke(canvas, {{.26,.44},{.31,.44}});
+            drawUiStroke(canvas, {{.285,.41},{.285,.47}});
+            drawUiStroke(canvas, {{.37,.39},{.37,.49}});
+            drawUiStroke(canvas, {{.43,.42},{.48,.42}});
+            drawUiStroke(canvas, {{.43,.46},{.48,.46}});
+            drawUiStroke(canvas, {{.53,.39},{.59,.39}});
+            drawUiStroke(canvas, {{.59,.39},{.53,.44}});
+            drawUiStroke(canvas, {{.53,.44},{.59,.44}});
+        } else {
+            drawUiStroke(canvas, {{.15,.69},{.18,.73}});
+            drawUiStroke(canvas, {{.21,.69},{.18,.73}});
+            drawUiStroke(canvas, {{.18,.73},{.18,.79}});
+            drawUiStroke(canvas, {{.26,.74},{.31,.74}});
+            drawUiStroke(canvas, {{.37,.69},{.37,.79}});
+            drawUiStroke(canvas, {{.43,.72},{.48,.72}});
+            drawUiStroke(canvas, {{.43,.76},{.48,.76}});
+            drawUiStroke(canvas, {{.53,.69},{.59,.69}});
+            drawUiStroke(canvas, {{.53,.69},{.59,.74}});
+            drawUiStroke(canvas, {{.53,.74},{.59,.74}});
+        }
+    };
     Paper *thirdLecturePage = nullptr;
     Paper *fourthLecturePage = nullptr;
     for (auto *widget : desk.findChildren<QWidget *>())
@@ -406,6 +444,30 @@ int main(int argc, char **argv) {
             app.processEvents();
             insertPage->trigger();
             app.processEvents();
+            QList<Paper *> insertedCanvases;
+            for (auto *widget : desk.findChildren<QWidget *>())
+                if (auto *canvas = dynamic_cast<Paper *>(widget);
+                    canvas && canvas->objectName() == "notebookPage" &&
+                    canvas->property("sourcePdfPage").toInt() == -1)
+                    insertedCanvases.append(canvas);
+            std::sort(insertedCanvases.begin(), insertedCanvases.end(), [&](Paper *left, Paper *right) {
+                return left->mapTo(&desk, QPoint(0, 0)).y() < right->mapTo(&desk, QPoint(0, 0)).y();
+            });
+            verify(insertedCanvases.size() == 2,
+                   "exactly two inserted blank lecture pages are available for writing");
+            QList<QString> insertedPageIds;
+            QList<QList<Stroke>> derivations;
+            if (insertedCanvases.size() == 2) {
+                for (int i = 0; i < insertedCanvases.size(); ++i) {
+                    auto *canvas = insertedCanvases[i];
+                    verify(canvas->strokes.isEmpty(), "each newly inserted page begins blank");
+                    insertedPageIds.append(canvas->property("pageId").toString());
+                    drawDerivation(canvas, i == 1);
+                    derivations.append(canvas->strokes);
+                    verify(canvas->strokes.size() == 10,
+                           "a handwritten derivation is written on each inserted page through the UI");
+                }
+            }
             auto *saveAfterInsert = action(desk, "保存笔记…");
             verify(saveAfterInsert, "inserted lecture pages can use the normal save action");
             if (saveAfterInsert) saveAfterInsert->trigger();
@@ -416,7 +478,8 @@ int main(int argc, char **argv) {
             app.processEvents();
             QFile insertedFile(notebookPathForTest);
             verify(insertedFile.open(QIODevice::ReadOnly), "inserted notebook can be read after reopen");
-            const auto inserted = Notebook::fromJson(QJsonDocument::fromJson(insertedFile.readAll()).object());
+            const QByteArray insertedBytes = insertedFile.readAll();
+            const auto inserted = Notebook::fromJson(QJsonDocument::fromJson(insertedBytes).object());
             verify(inserted && inserted->pages.size() == 6,
                    "two inserted blank pages persist in the lecture notebook");
             if (inserted && inserted->pages.size() == 6) {
@@ -439,9 +502,31 @@ int main(int argc, char **argv) {
                            inserted->pages[5].strokes[i].samples.first().page == fourthStrokes[i].samples.first().page,
                            "fourth-page annotation identities and alignment survive insertion");
                 for (int i = 3; i <= 4; ++i)
-                    verify(inserted->pages[i].strokes.isEmpty() &&
-                           inserted->pages[i].millimeters == insertedThird.millimeters,
-                           "blank insertion pages inherit the preceding page size and start without ink");
+                    verify(inserted->pages[i].millimeters == insertedThird.millimeters,
+                           "inserted pages retain the preceding page size and orientation");
+                if (insertedCanvases.size() == 2 && derivations.size() == 2) {
+                    for (int i = 0; i < 2; ++i) {
+                        const auto &page = inserted->pages[i + 3];
+                        verify(page.id == insertedPageIds[i] && page.strokes.size() == derivations[i].size(),
+                               "each inserted page identity and derivation persist after reopen");
+                        for (int stroke = 0; stroke < derivations[i].size() && stroke < page.strokes.size(); ++stroke) {
+                            const auto &actual = page.strokes[stroke];
+                            const auto &written = derivations[i][stroke];
+                            verify(actual.id == written.id && actual.samples.size() == written.samples.size(),
+                                   "inserted derivation stroke IDs and sample counts persist after reopen");
+                            for (int sample = 0; sample < written.samples.size() && sample < actual.samples.size(); ++sample)
+                                verify(actual.samples[sample].page == written.samples[sample].page,
+                                       "every inserted derivation sample retains its normalized coordinate after reopen");
+                        }
+                    }
+                }
+                const QString insertedOutput = qEnvironmentVariable("INKMATE_INSERTED_NOTEBOOK_OUT");
+                if (!insertedOutput.isEmpty()) {
+                    QDir().mkpath(QFileInfo(insertedOutput).absolutePath());
+                    QSaveFile output(insertedOutput);
+                    verify(output.open(QIODevice::WriteOnly) && output.write(insertedBytes) == insertedBytes.size() && output.commit(),
+                           "the exact six-page saved notebook is copied to the requested handoff path");
+                }
             }
         }
     }
