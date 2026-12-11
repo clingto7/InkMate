@@ -264,12 +264,12 @@ class Desk : public QMainWindow {
         if(!dirty) return true;
         const auto answer=QMessageBox::warning(this,"未保存的笔记","当前笔记有未保存的更改。",QMessageBox::Save|QMessageBox::Discard|QMessageBox::Cancel,QMessageBox::Save);
         if(answer==QMessageBox::Save) { saveNotebook(); return !dirty; }
-        if(answer==QMessageBox::Discard) {
-            recoveryTimer.stop();
-            if (recoveryLock) recovery.remove(recoveryFile, *recoveryLock);
-            dirty = false;
-        }
         return answer==QMessageBox::Discard;
+    }
+    void clearCheckpoint() {
+        recoveryTimer.stop();
+        if (recoveryLock) recovery.remove(recoveryFile, *recoveryLock);
+        dirty=false;
     }
     void scheduleCheckpoint() {
         dirty = true;
@@ -294,6 +294,7 @@ class Desk : public QMainWindow {
                 if(error) *error="Notebook page refers to a missing source PDF page";
                 return false;
             }
+            page.millimeters=rendered[page.sourcePdfPage].sizeMillimeters;
             page.sourcePagePng=rendered[page.sourcePdfPage].png;
             page.sourcePageCacheKey=QString::fromLatin1(hash)+":"+QString::number(page.sourcePdfPage);
         }
@@ -301,6 +302,7 @@ class Desk : public QMainWindow {
     }
     bool installNotebook(const Notebook &candidate, const QString &path, bool recovered) {
         if(candidate.pages.isEmpty()) return false;
+        clearCheckpoint();
         note->hide(); discussion->hide(); note->setParent(paper);
         activePaper=paper; context->setPaper(paper);
         loadingDocument=true; notebook=candidate; currentFile=path; pageId.clear();
@@ -317,7 +319,6 @@ class Desk : public QMainWindow {
                 paper->pageMillimeters=page.millimeters; paper->paperStyle=page.paper; paper->gridSpacing=page.gridSpacing;
                 paper->ruledSpacing=page.ruledSpacing; paper->ruledWidth=page.ruledWidth; paper->ruledLength=page.ruledLength;
                 paper->sourcePagePng=page.sourcePagePng; paper->sourcePageCacheKey=page.sourcePageCacheKey;
-                paper->tool=Tool::Pen; paper->brushAppearance=brushes->appearance(Tool::Pen);
                 paper->setStrokes(page.strokes); paper->setDisplaySize({900,760}); pagesLayout->addWidget(paper);
             } else addPageWidget(page);
         }
@@ -354,8 +355,7 @@ class Desk : public QMainWindow {
             QMessageBox::warning(this,"保存失败","无法保存这份笔记。"); return;
         }
         currentFile=path; setWindowTitle("墨伴 · "+QFileInfo(path).fileName());
-        dirty=false;
-        if (!recoveryFile.isEmpty() && recoveryLock) recovery.remove(recoveryFile, *recoveryLock);
+        clearCheckpoint();
     }
     void exportPdf() {
         capturePage();
@@ -372,6 +372,7 @@ class Desk : public QMainWindow {
     }
     void newNotebook() {
         if(!confirmDiscard()) return;
+        clearCheckpoint();
         note->hide(); discussion->hide(); note->setParent(paper);
         activePaper=paper; context->setPaper(paper);
         while(QLayoutItem *item=pagesLayout->takeAt(0)) {
@@ -523,9 +524,9 @@ class Desk : public QMainWindow {
                 QString("是否恢复 %1 的未保存进度？").arg(saved.title),
                 QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes);
             if (answer == QMessageBox::Yes) {
+                if (!loadNotebook(saved, sourcePath, true)) continue;
                 recoveryLock = std::move(claim);
                 recoveryFile = candidate;
-                loadNotebook(saved, sourcePath, true);
                 break;
             } else {
                 recovery.remove(candidate, *claim);
@@ -534,7 +535,7 @@ class Desk : public QMainWindow {
         }
     }
 protected:
-    void closeEvent(QCloseEvent *event) override { if(confirmDiscard()) { checkpointNotebook(); event->accept(); } else event->ignore(); }
+    void closeEvent(QCloseEvent *event) override { if(confirmDiscard()) { clearCheckpoint(); event->accept(); } else event->ignore(); }
     QMap<QString, QAction*> shortcutActions;
     QMenu *toolsMenu;
     QAction *shortcutSettingsAction;
@@ -752,6 +753,7 @@ public:
         QAction *paperSettings=documentMenu->addAction("纸张设置…"); paperSettings->setObjectName("paperSettings");
         connect(paperSettings,&QAction::triggered,this,[this]{
             NotebookPage page; page.id=pageId; page.millimeters=activePaper->pageMillimeters; page.paper=activePaper->paperStyle;
+            page.sourcePdfPage=activePaper->property("sourcePdfPage").toInt();
             page.gridSpacing=activePaper->gridSpacing; page.ruledSpacing=activePaper->ruledSpacing;
             page.ruledWidth=activePaper->ruledWidth; page.ruledLength=activePaper->ruledLength;
             PaperDialog dialog(page,this);

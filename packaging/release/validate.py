@@ -125,9 +125,11 @@ def validate_classroom_evidence(root: pathlib.Path, tag: str, commit: str,
            for actual, expected in zip(actual_pair, expected_pair)):
         raise ValueError("windows-x64: dropout exportDimensionsMm differs from measured classroom fixture dimensions")
     stroke_counts = dropout.get("pageStrokeCountsAfterContinuation")
-    if (not isinstance(stroke_counts, list) or len(stroke_counts) != 6
-            or any(isinstance(value, bool) or not isinstance(value, int) or value < 0 for value in stroke_counts)):
-        raise ValueError("windows-x64: dropout pageStrokeCountsAfterContinuation must contain six nonnegative counts")
+    if (stroke_counts != [0, 0, 6, 10, 10, 1] or any(type(n) is not int for n in stroke_counts)):
+        raise ValueError("windows-x64: dropout saved stroke counts differ from the continued lecture")
+    visual = dropout.get("annotationVisualCheck")
+    if not isinstance(visual, dict) or visual.get("insertedPageVisibleStrokeCounts") != [10, 10]:
+        raise ValueError("windows-x64: dropout inserted page ink missing from the rendered PDF")
     records["windows-dropout"] = dropout
     return records
 

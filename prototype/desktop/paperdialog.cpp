@@ -78,6 +78,16 @@ PaperDialog::PaperDialog(const NotebookPage &page, QWidget *parent)
     form->addRow("横线行距", spacing);
     form->addRow("横线宽度", lineWidth);
     form->addRow("横线长度", lineLength);
+    if (page.sourcePdfPage >= 0) {
+        sourceSize = page.millimeters;
+        width->setRange(sourceSize.width(), sourceSize.width());
+        height->setRange(sourceSize.height(), sourceSize.height());
+        preset->setEnabled(false);
+        orientation->setEnabled(false);
+        width->setEnabled(false);
+        height->setEnabled(false);
+        form->addRow(new QLabel("讲义原页保留 PDF 原始尺寸。", this));
+    }
     layout->addLayout(form);
 
     auto *buttons = new QDialogButtonBox(
@@ -139,7 +149,7 @@ PaperDialog::PaperDialog(const NotebookPage &page, QWidget *parent)
 
 NotebookPage PaperDialog::configuredPage() const {
     NotebookPage result;
-    result.millimeters = {width->value(), height->value()};
+    result.millimeters = sourceSize.isValid() ? sourceSize : QSizeF(width->value(), height->value());
     result.paper = style->currentData().toString();
     result.gridSpacing = grid->value();
     result.ruledSpacing = spacing->value();

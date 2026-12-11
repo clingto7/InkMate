@@ -135,7 +135,7 @@ private slots:
             page.id = QString("export-%1").arg(i);
             page.millimeters = sizes[i];
             page.sourcePdfPage = i == 0 ? 0 : (i == 2 ? 2 : -1);
-            if (i == 1) { // inserted blank page follows the preceding lecture page geometry
+            if (i == 1) { // custom geometry on an inserted page
                 page.sourcePdfPage = -1;
                 page.paper = "grid";
             }
@@ -157,9 +157,11 @@ private slots:
         QString parseError;
         const auto outputPages = PdfDocument::render(outputPdf, &parseError);
         QVERIFY2(outputPages && outputPages->size() == 3, qPrintable(parseError));
+        // Legacy source dimensions are corrected from the rotated/cropped PDF.
+        const QList<QSizeF> exportedSizes = {{595 * 25.4 / 72, 842 * 25.4 / 72}, sizes[1], {279.4, 215.9}};
         for (int i = 0; i < sizes.size(); ++i) {
-            QVERIFY(qAbs(outputPages->at(i).sizeMillimeters.width()-sizes[i].width()) < .15);
-            QVERIFY(qAbs(outputPages->at(i).sizeMillimeters.height()-sizes[i].height()) < .15);
+            QVERIFY(qAbs(outputPages->at(i).sizeMillimeters.width()-exportedSizes[i].width()) < .15);
+            QVERIFY(qAbs(outputPages->at(i).sizeMillimeters.height()-exportedSizes[i].height()) < .15);
         }
         QCOMPARE(notebook.embeddedPdf, mixedPdf()); // export does not mutate the source model
         QImage rendered;

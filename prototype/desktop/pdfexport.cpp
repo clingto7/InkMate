@@ -14,7 +14,7 @@
 bool PdfExport::write(const Notebook &notebook, const QString &path, QString *error) {
     auto fail = [&](const QString &message) { if (error) *error = message; return false; };
     if (path.isEmpty() || notebook.pages.isEmpty()) return fail("Notebook or output path is empty");
-    QList<QByteArray> sourcePages;
+    QList<PdfRenderedPage> sourcePages;
     QString sourceDigest;
     if (!notebook.embeddedPdf.isEmpty()) {
         QString renderError;
@@ -22,8 +22,7 @@ bool PdfExport::write(const Notebook &notebook, const QString &path, QString *er
         if (!rendered) return fail(renderError);
         sourceDigest = QString::fromLatin1(QCryptographicHash::hash(notebook.embeddedPdf,
             QCryptographicHash::Sha256).toHex());
-        sourcePages.reserve(rendered->size());
-        for (const auto &page : *rendered) sourcePages.append(page.png);
+        sourcePages = *rendered;
     }
 
     QSaveFile file(path);
@@ -36,10 +35,14 @@ bool PdfExport::write(const Notebook &notebook, const QString &path, QString *er
         QPainter painter;
         for (qsizetype i = 0; i < notebook.pages.size(); ++i) {
             const auto &page = notebook.pages[i];
-            if (!std::isfinite(page.millimeters.width()) || !std::isfinite(page.millimeters.height()) ||
-                page.millimeters.width() <= 0 || page.millimeters.height() <= 0)
+            if (page.sourcePdfPage >= sourcePages.size())
+                return fail("Notebook page refers to a missing source PDF page");
+            const QSizeF millimeters = page.sourcePdfPage >= 0
+                ? sourcePages[page.sourcePdfPage].sizeMillimeters : page.millimeters;
+            if (!std::isfinite(millimeters.width()) || !std::isfinite(millimeters.height()) ||
+                millimeters.width() <= 0 || millimeters.height() <= 0)
                 return fail("Notebook page has invalid dimensions");
-            const QPageSize size(page.millimeters, QPageSize::Millimeter,
+            const QPageSize size(millimeters, QPageSize::Millimeter,
                                  QString("InkMate-%1").arg(i), QPageSize::ExactMatch);
             const QPageLayout layout(size, QPageLayout::Portrait, QMarginsF(0, 0, 0, 0), QPageLayout::Millimeter);
             if (!writer.setPageLayout(layout)) return fail("Could not set PDF page dimensions");
@@ -48,14 +51,12 @@ bool PdfExport::write(const Notebook &notebook, const QString &path, QString *er
 
             NotebookPage renderPage = page;
             if (renderPage.sourcePdfPage >= 0) {
-                if (renderPage.sourcePdfPage >= sourcePages.size())
-                    return fail("Notebook page refers to a missing source PDF page");
-                renderPage.sourcePagePng = sourcePages[renderPage.sourcePdfPage];
+                renderPage.sourcePagePng = sourcePages[renderPage.sourcePdfPage].png;
                 renderPage.sourcePageCacheKey = sourceDigest + ":" + QString::number(renderPage.sourcePdfPage);
             }
 
             Paper paper;
-            paper.pageMillimeters = page.millimeters;
+            paper.pageMillimeters = millimeters;
             paper.paperStyle = page.paper;
             paper.gridSpacing = page.gridSpacing;
             paper.ruledSpacing = page.ruledSpacing;

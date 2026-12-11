@@ -13,7 +13,7 @@
 | CPython 3.11.14 | uv 0.9.15 提供的对应架构可迁移解释器，位于应用的 lib/inkmate/ocr-runtime |
 | RapidOCR 3.10.1、ONNX Runtime CPU 1.32.0 | 工作进程使用私有解释器，ONNX 模型放在 rapidocr/models，打包时预加载 |
 | 原生依赖 | OpenCV headless 5.1.0.95、NumPy 2.4.6、Shapely 2.2.0、pyclipper 1.4.0、pypdfium2 5.15.2。每种架构的完整版本与散列见 [Ubuntu 依赖锁](../../packaging/ubuntu/) |
-| 系统桌面库 | glibc、libstdc++、GLib、OpenGL、X11、XCB、字体及会话运行库由 Ubuntu 提供。可用 `dpkg-deb -f 包文件名 Depends` 查看该包的确切依赖 |
+| 系统桌面库 | glibc、libstdc++、GLib、OpenGL、X11、XCB、字体及会话运行库由 Ubuntu 提供。Qt 使用的 libxcb-cursor.so.0 与 libxcb-xinerama.so.0 随包提供，离线测试环境没有预装这两个库。可用 `dpkg-deb -f 包文件名 Depends` 查看该包的确切依赖 |
 
 构建使用各架构的原生 runner、CMake、Ninja 和 dpkg-deb。首次安装验证在仅挂载成品 deb 的 Ubuntu 容器内运行。容器从安装前就以 `--network=none` 启动。新建的普通用户第一次打开应用时使用空缓存，以 XCB 桌面插件在 Xvfb 中打开窗口，通过笔迹事件写入，并从应用现有的本地订阅读取未抬笔时的识别结果。[构建与安装工作流](../../.github/workflows/ubuntu-packages.yml)
 

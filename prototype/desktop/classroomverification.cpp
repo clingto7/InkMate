@@ -102,7 +102,7 @@ QPolygonF path(qreal x, qreal y, qreal width, qreal height) {
     return {{x, y}, {x + width * .45, y - height * .35}, {x + width, y}};
 }
 
-bool verifyOutputPdf(const QString &path, const QList<QSizeF> &expected, const QByteArray &source,
+bool verifyOutputPdf(const QString &path, const QList<QSizeF> &expected, const Notebook &fixture,
                      QJsonArray *actualDimensions, bool *annotationVisible, QJsonObject *visualEvidence,
                      QString *error) {
     QFile file(path);
@@ -120,7 +120,7 @@ bool verifyOutputPdf(const QString &path, const QList<QSizeF> &expected, const Q
             return false;
         }
     }
-    auto original = PdfDocument::render(source, error);
+    auto original = PdfDocument::render(fixture.embeddedPdf, error);
     if (!original || original->size() != 4) return false;
     auto resembles = [](const QImage &a, const QImage &b, int maxMismatchPercent) {
         if (a.size() != b.size() || a.isNull()) return false;
@@ -146,6 +146,32 @@ bool verifyOutputPdf(const QString &path, const QList<QSizeF> &expected, const Q
                             .arg(exportedIndexes[sourceIndex]+1).arg(sourceIndex+1); return false; }
     }
     visualEvidence->insert("orderedSourcePageMatches", pageMatches);
+    QJsonArray insertedInk;
+    for (int pageIndex : {3, 4}) {
+        const QImage image = QImage::fromData(actual->at(pageIndex).png, "PNG");
+        if (image.isNull()) { *error = "Cannot read inserted page image"; return false; }
+        int visibleStrokes = 0;
+        // PDF coordinates may round by a pixel. Require ink at every saved sample.
+        for (const auto &stroke : fixture.pages[pageIndex].strokes) {
+            bool visible = !stroke.samples.isEmpty();
+            for (const auto &sample : stroke.samples) {
+                const QPoint center(qRound(sample.page.x() * image.width()), qRound(sample.page.y() * image.height()));
+                const QRect area = QRect(center - QPoint(2, 2), QSize(5, 5)).intersected(image.rect());
+                bool found = false;
+                for (int y = area.top(); !found && y <= area.bottom(); ++y)
+                    for (int x = area.left(); x <= area.right(); ++x)
+                        if (qGray(image.pixel(x, y)) < 180) { found = true; break; }
+                if (!found) { visible = false; break; }
+            }
+            if (visible) ++visibleStrokes;
+        }
+        insertedInk.append(visibleStrokes);
+        if (visibleStrokes != fixture.pages[pageIndex].strokes.size()) {
+            *error = QString("Export page %1 is missing ink at the saved stroke positions").arg(pageIndex+1);
+            return false;
+        }
+    }
+    visualEvidence->insert("insertedPageVisibleStrokeCounts", insertedInk);
     QImage exported;
     exported.loadFromData((*actual)[2].png, "PNG");
     QImage sourcePage;
@@ -246,8 +272,6 @@ int verifyClassroomLecture(QApplication &app, QWidget &window, const QStringList
     app.processEvents();
     evidence.insert("zoomed", target->size() != beforeZoom);
     if (target->size() == beforeZoom) return finish(false, "Normal UI zoom gesture did not change the page view");
-    const QList<int> initialStrokes{int(pages[0]->strokes.size()), int(pages[1]->strokes.size()), int(pages[2]->strokes.size()),
-                                    int(pages[3]->strokes.size()), int(pages[4]->strokes.size()), int(pages[5]->strokes.size())};
     const QString continueMarker = QDir(canonicalScratch).filePath("continue");
     if (QFileInfo::exists(continueMarker)) return finish(false, "Continue marker must be absent before first ink");
     drawStroke(window, *target, path(.67, .72, .12, .035));
@@ -287,16 +311,33 @@ int verifyClassroomLecture(QApplication &app, QWidget &window, const QStringList
     if (!saved.open(QIODevice::ReadOnly)) return finish(false, "Updated source notebook cannot be read");
     const auto savedDoc = QJsonDocument::fromJson(saved.readAll());
     auto editable = Notebook::fromJson(savedDoc.object(), &parseError);
-    if (!editable || editable->embeddedPdf != notebook->embeddedPdf || editable->pages.size()!=6 || editable->pages[2].strokes.size()!=6)
-        return finish(false, "Saved source notebook did not retain embedded lecture and editable annotations");
+    if (!editable || editable->embeddedPdf != notebook->embeddedPdf || editable->pages.size()!=6)
+        return finish(false, "Saved notebook lost lecture pages or embedded PDF");
+    QJsonArray savedCounts;
+    const auto originalPages = notebook->toJson().value("pages").toArray();
+    const auto savedPages = editable->toJson().value("pages").toArray();
+    for (int i = 0; i < savedPages.size(); ++i) {
+        const auto &page = editable->pages[i];
+        const auto originalInk = originalPages[i].toObject().value("strokes").toArray();
+        const auto savedInk = savedPages[i].toObject().value("strokes").toArray();
+        savedCounts.append(savedInk.size());
+        if (page.id != notebook->pages[i].id || page.sourcePdfPage != expectedSources[i] ||
+            qAbs(page.millimeters.width() - pageSizes[i].width()) > .12 ||
+            qAbs(page.millimeters.height() - pageSizes[i].height()) > .12 ||
+            savedInk.size() != originalInk.size() + (i == 2 ? 3 : 0))
+            return finish(false, QString("Saved page %1 changed identity, order, dimensions or ink count").arg(i+1));
+        for (int j = 0; j < originalInk.size(); ++j)
+            if (savedInk[j] != originalInk[j])
+                return finish(false, QString("Existing ink changed on saved page %1").arg(i+1));
+    }
     evidence.insert("sourceStillEditable", true);
-    evidence.insert("pageStrokeCountsAfterContinuation", QJsonArray{initialStrokes[0],initialStrokes[1],6,initialStrokes[3],initialStrokes[4],initialStrokes[5]});
+    evidence.insert("pageStrokeCountsAfterContinuation", savedCounts);
     if (!selectFileDialog(window, "exportPdf", outputPath, &openError)) return finish(false, "Normal UI exportPdf action could not export the annotated PDF: " + openError);
     app.processEvents();
     bool annotationVisible = false;
     QJsonArray actualDimensions;
     QJsonObject visualEvidence;
-    if (!verifyOutputPdf(outputPath, pageSizes, editable->embeddedPdf, &actualDimensions,
+    if (!verifyOutputPdf(outputPath, pageSizes, *notebook, &actualDimensions,
                          &annotationVisible, &visualEvidence, &message)) return finish(false, message);
     QFile unchangedInput(input);
     if (!unchangedInput.open(QIODevice::ReadOnly) || QCryptographicHash::hash(unchangedInput.readAll(), QCryptographicHash::Sha256) != originalHash)

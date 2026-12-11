@@ -90,7 +90,8 @@ class ReleaseContractTests(unittest.TestCase):
             "workflowRunUrl": "https://github.com/clingto7/InkMate/actions/runs/456", "pdfBytes": 123456,
             "fixturePageOrder": [0, 1, 2, -1, -1, 3],
             "exportDimensionsMm": [[209.9028, 297.0389], [297.0389, 209.9028], [279.4, 215.9], [279.4, 215.9], [279.4, 215.9], [139.7, 197.2028]],
-            "pageStrokeCountsAfterContinuation": [0, 0, 1, 1, 1, 0],
+            "pageStrokeCountsAfterContinuation": [0, 0, 6, 10, 10, 1],
+            "annotationVisualCheck": {"insertedPageVisibleStrokeCounts": [10, 10]},
             "activeBlockedProgramPaths": ["c:/users/runner/app.exe", "c:/users/runner/python.exe"],
         }))
         with self.assertRaisesRegex(ValueError, "macos-arm64.*classroom-notebook"):
@@ -120,7 +121,8 @@ class ReleaseContractTests(unittest.TestCase):
             "workflowRunUrl": "https://github.com/clingto7/InkMate/actions/runs/456", "pdfBytes": 123456,
             "fixturePageOrder": [0, 1, 2, -1, -1, 3],
             "exportDimensionsMm": [[209.9028, 297.0389], [297.0389, 209.9028], [279.4, 215.9], [279.4, 215.9], [279.4, 215.9], [139.7, 197.2028]],
-            "pageStrokeCountsAfterContinuation": [0, 0, 1, 1, 1, 0],
+            "pageStrokeCountsAfterContinuation": [0, 0, 6, 10, 10, 1],
+            "annotationVisualCheck": {"insertedPageVisibleStrokeCounts": [10, 10]},
             "activeBlockedProgramPaths": ["c:/users/runner/app.exe", "c:/users/runner/python.exe"],
         }
         scratch = evidence / "windows-x64" / "classroom-lecture-scratch"
@@ -131,6 +133,13 @@ class ReleaseContractTests(unittest.TestCase):
         self.assertIn("123456 bytes", notes)
         self.assertIn("209.903 × 297.039", notes)
         self.assertIn("inserted note", notes)
+        for field, invalid, error in [
+            ("pageStrokeCountsAfterContinuation", [0, 0, 6, 0, 10, 1], "saved stroke counts"),
+            ("annotationVisualCheck", {"insertedPageVisibleStrokeCounts": [10, 9]}, "inserted page ink"),
+        ]:
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, error):
+                (scratch / "classroom-verification.json").write_text(json.dumps({**dropout, field: invalid}))
+                release.validate_classroom_evidence(evidence, "v1.2.3", "0123456789abcdef")
 
     def test_rejects_nonpositive_or_mismatched_notebook_revisions(self):
         evidence = self.root / "acceptance"

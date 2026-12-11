@@ -81,6 +81,73 @@ static bool saveThroughUi(Desk &desk, const QString &path) {
     return selected && QFileInfo::exists(path);
 }
 
+// A failed restore must leave its checkpoint available even after another notebook is edited.
+static void verifyFailedTransitions(const QString &root) {
+    qputenv("INKMATE_RECOVERY_DIR", root.toUtf8());
+    RecoveryStore store(root);
+    Notebook orphan = Notebook::create();
+    orphan.embeddedPdf = "unrenderable PDF";
+    orphan.pages.first().sourcePdfPage = 0;
+    const auto orphanFile = store.checkpointPath(orphan.id, "interrupted");
+    {
+        auto lock = store.acquire(orphanFile);
+        check(lock && store.write(orphanFile, orphan, *lock), "unrenderable checkpoint staged");
+    }
+    const auto invalidFile = QDir(root).filePath("invalid.inkmate");
+    QFile invalid(invalidFile);
+    check(invalid.open(QIODevice::WriteOnly) && invalid.write("{}") == 2, "invalid open target staged");
+    invalid.close();
+    enum class Step { Restore, CancelPicker, OpenInvalid, Close };
+    Step step = Step::Restore;
+    QTimer watchdog;
+    QObject::connect(&watchdog, &QTimer::timeout, [] { qFatal("Timed out exercising document transitions"); });
+    watchdog.start(30000);
+    int restoreErrors = 0, discardRequests = 0, openErrors = 0, closeRequests = 0;
+    QTimer poll;
+    QObject::connect(&poll, &QTimer::timeout, [&] {
+        auto *modal = QApplication::activeModalWidget();
+        if (auto *box = qobject_cast<QMessageBox *>(modal)) {
+            if (box->button(QMessageBox::Yes)) box->button(QMessageBox::Yes)->click();
+            else if (box->button(QMessageBox::Ok)) {
+                if (step == Step::Restore) ++restoreErrors; else ++openErrors;
+                box->button(QMessageBox::Ok)->click();
+            } else if (step == Step::Close) { ++closeRequests; box->button(QMessageBox::Cancel)->click(); }
+            else { ++discardRequests; box->button(QMessageBox::Discard)->click(); }
+        } else if (auto *dialog = qobject_cast<QFileDialog *>(modal)) {
+            if (step == Step::CancelPicker) dialog->reject();
+            else {
+                dialog->setDirectory(root);
+                for (auto *edit : dialog->findChildren<QLineEdit *>()) edit->setText(invalidFile);
+                dialog->selectFile(invalidFile);
+                static_cast<QDialog *>(dialog)->accept();
+            }
+        }
+    });
+    poll.start(10);
+    Desk desk;
+    desk.show();
+    check(QTest::qWaitFor([&] { return restoreErrors == 1; }, 10000), "restore fails through the UI");
+    Paper *canvas = nullptr;
+    for (QWidget *widget : desk.findChildren<QWidget *>()) if ((canvas = dynamic_cast<Paper *>(widget))) break;
+    check(canvas != nullptr, "scratch canvas available after failed restore");
+    writeStroke(canvas, .3, .4);
+    QDir directory(root);
+    const auto checkpoints = [&] { return directory.entryList({"*.recovery.json"}, QDir::Files); };
+    check(QTest::qWaitFor([&] { return checkpoints().size() == 2; }, 5000),
+          "scratch ink has a separate checkpoint after restore fails");
+    Notebook preserved;
+    check(store.read(orphanFile, &preserved) && preserved.toJson() == orphan.toJson(),
+          "failed restore leaves original recoverable content intact");
+    for (Step attempt : {Step::CancelPicker, Step::OpenInvalid}) {
+        step = attempt;
+        clickAction(desk, "打开笔记…");
+        check(canvas->strokes.size() == 1 && checkpoints().size() == 2, "aborted replacement keeps ink and recovery");
+        step = Step::Close;
+        check(!desk.close(), "current notebook still prompts before close");
+    }
+    check(discardRequests == 2 && closeRequests == 2 && openErrors == 1, "both open failure paths retain dirty state");
+}
+
 static int childMain(QApplication &app, const QStringList &args) {
     Desk desk;
     if (args.at(1) == "--discard") {
@@ -197,6 +264,7 @@ int main(int argc, char **argv) {
 
     QTemporaryDir temporary;
     check(temporary.isValid(), "isolated process test directory exists");
+    verifyFailedTransitions(temporary.filePath("failed-transitions"));
     const QString recoveryDir = temporary.filePath("profile/recovery");
     RecoveryStore isolated(recoveryDir);
     check(isolated.acquire(isolated.checkpointPath("fresh", "first-session")) != nullptr,

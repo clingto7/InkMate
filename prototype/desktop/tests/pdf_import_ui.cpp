@@ -148,6 +148,9 @@ int main(int argc, char **argv) {
     desk.show();
     app.processEvents();
 
+    auto *marker = action(desk, "荧光笔");
+    verify(marker, "marker action exists");
+    marker->trigger();
     QString notebookPathForTest;
     if (!notebookInput.isEmpty()) {
         notebookPathForTest = temporary.filePath("transferred-candidate.inkmate");
@@ -180,6 +183,22 @@ int main(int argc, char **argv) {
         verify(cropped && qAbs(cropped->pageMillimeters.width() - 139.7) < .02 &&
                qAbs(cropped->pageMillimeters.height() - 197.202) < .03,
                "cropped PDF page keeps the crop box dimensions");
+        verify(marker->isChecked() && rotated->tool == Tool::Marker, "PDF import keeps selected marker");
+        QTimer settings;
+        bool geometryLocked = false;
+        QObject::connect(&settings, &QTimer::timeout, [&] {
+            auto *dialog = dynamic_cast<PaperDialog *>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            geometryLocked = !dialog->findChild<QDoubleSpinBox *>("paperWidthMm")->isEnabled()
+                && !dialog->findChild<QDoubleSpinBox *>("paperHeightMm")->isEnabled()
+                && !dialog->findChild<QComboBox *>("paperOrientation")->isEnabled()
+                && !dialog->findChild<QComboBox *>("paperPreset")->isEnabled();
+            dialog->accept();
+        });
+        settings.start(10);
+        action(desk, "纸张设置…")->trigger();
+        settings.stop();
+        verify(geometryLocked, "PDF source geometry is read-only in paper settings");
         if (!qEnvironmentVariableIsSet("INKMATE_INSERTED_NOTEBOOK_OUT")) {
             auto *addBlank = action(desk, "添加下一页");
             verify(addBlank != nullptr, "normal UI exposes blank-page insertion");
@@ -189,11 +208,29 @@ int main(int argc, char **argv) {
         verifyFileDialog(desk, "保存笔记…", notebookPath, "the single-file PDF notebook is saved");
         notebookPathForTest = notebookPath;
         verify(QFile::remove(sourcePath), "fresh temporary original is removed");
+        QFile legacy(notebookPathForTest);
+        verify(legacy.open(QIODevice::ReadWrite), "saved lecture is available for compatibility test");
+        auto oldNotebook = Notebook::fromJson(QJsonDocument::fromJson(legacy.readAll()).object());
+        verify(oldNotebook.has_value(), "saved lecture decodes");
+        oldNotebook->pages.first().millimeters = {150, 150};
+        const auto oldBytes = QJsonDocument(oldNotebook->toJson()).toJson();
+        verify(legacy.resize(0) && legacy.seek(0) && legacy.write(oldBytes) == oldBytes.size(),
+               "legacy source page with edited dimensions staged");
+        legacy.close();
         verifyFileDialog(desk, "打开笔记…", notebookPathForTest,
                          "notebook reopens without the original PDF");
+        for (auto *widget : desk.findChildren<QWidget *>())
+            if (auto *page = dynamic_cast<Paper *>(widget); page && page->property("sourcePdfPage").toInt() == 0)
+                verify(qAbs(page->pageMillimeters.width() - 209.9028) < .02,
+                       "reopen restores the source PDF width for a legacy edited page");
+        action(desk, "保存笔记…")->trigger();
         app.processEvents();
     }
 
+    for (auto *widget : desk.findChildren<QWidget *>())
+        if (auto *page = dynamic_cast<Paper *>(widget))
+            verify(marker->isChecked() && page->tool == Tool::Marker, "reopen keeps selected marker on every page");
+    action(desk, "钢笔")->trigger();
     QFile portableFile(notebookPathForTest);
     verify(portableFile.open(QIODevice::ReadOnly), "saved portable notebook can be read");
     const QByteArray portableBytes = portableFile.readAll();

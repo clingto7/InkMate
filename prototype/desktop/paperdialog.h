@@ -6,6 +6,7 @@ public:
     explicit PaperDialog(const NotebookPage &page, QWidget *parent = nullptr);
     NotebookPage configuredPage() const;
 private:
+    QSizeF sourceSize;
     QComboBox *preset;
     QComboBox *orientation;
     QDoubleSpinBox *width, *height, *grid, *spacing, *lineWidth, *lineLength;
