@@ -129,7 +129,7 @@ jobs:
           Version: ${INKMATE_BUILD_VERSION}
           Architecture: ${{ matrix.deb-arch }}
           Maintainer: InkMate
-          Depends: libc6 (>= ${{ matrix.libc }}), libstdc++6, libgcc-s1, libgl1, libopengl0, ${{ matrix.glib }}, libgomp1, libfontconfig1, libfreetype6, libdbus-1-3, libegl1, libxext6, libxrender1, libx11-6, libx11-xcb1, libxcb1, libxcb-cursor0, libxcb-icccm4, libxcb-image0, libxcb-keysyms1, libxcb-randr0, libxcb-render-util0, libxcb-shape0, libxcb-shm0, libxcb-sync1, libxcb-xfixes0, libxcb-xinerama0, libxcb-xkb1, libxkbcommon-x11-0, libxkbcommon0
+          Depends: libc6 (>= ${{ matrix.libc }}), libstdc++6, libgcc-s1, libgl1, libopengl0, ${{ matrix.glib }}, libgomp1, libfontconfig1, libfreetype6, libdbus-1-3, libegl1, libxext6, libxrender1, libsm6, libice6, libx11-6, libx11-xcb1, libxcb1, libxcb-cursor0, libxcb-icccm4, libxcb-image0, libxcb-keysyms1, libxcb-randr0, libxcb-render-util0, libxcb-shape0, libxcb-shm0, libxcb-sync1, libxcb-xfixes0, libxcb-xinerama0, libxcb-xkb1, libxkbcommon-x11-0, libxkbcommon0
           Description: InkMate offline desktop preview
            Self-contained Qt and local OCR runtime for Ubuntu desktop.
           CONTROL
@@ -159,7 +159,7 @@ jobs:
               libxcb1 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
               libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-shm0 libxcb-sync1 \
               libxcb-xfixes0 libxcb-xinerama0 libxcb-xkb1 libxkbcommon-x11-0 libxkbcommon0 \
-              libfontconfig1 libfreetype6 libdbus-1-3 libegl1 libxext6 libxrender1 jq passwd \
+              libfontconfig1 libfreetype6 libdbus-1-3 libegl1 libxext6 libxrender1 libsm6 libice6 xvfb xauth jq passwd \
               && rm -rf /var/lib/apt/lists/*
           DOCKERFILE
           docker build --platform "linux/${{ matrix.arch == 'x64' && 'amd64' || 'arm64' }}" -f "$RUNNER_TEMP/Dockerfile.ubuntu-runtime" -t inkmate-ubuntu-runtime:${{ matrix.ubuntu }} .
@@ -179,8 +179,10 @@ jobs:
               test -f /usr/share/applications/inkmate.desktop
               test "$(dpkg-deb -f /tmp/inkmate.deb Version)" = "$(sed -n "s/^version=//p" /usr/lib/inkmate/build-info.txt)"
               ldd /usr/lib/inkmate/bin/InkMatePrototype
-              ldd /usr/lib/inkmate/plugins/platforms/libqxcb.so
-              output=$(runuser -u learner -- env -i HOME=/home/learner XDG_CACHE_HOME=/home/learner/empty-cache PATH=/usr/bin:/bin QT_QPA_PLATFORM=offscreen /usr/bin/inkmate --verify-offline-ocr)
+              xcb_libraries=$(ldd /usr/lib/inkmate/plugins/platforms/libqxcb.so)
+              printf "%s\n" "$xcb_libraries"
+              if grep -q "not found" <<< "$xcb_libraries"; then exit 1; fi
+              output=$(runuser -u learner -- env -i HOME=/home/learner XDG_CACHE_HOME=/home/learner/empty-cache PATH=/usr/bin:/bin QT_QPA_PLATFORM=xcb xvfb-run -a /usr/bin/inkmate --verify-offline-ocr)
               printf "%s\n" "$output" | jq -e '.transcription | type == "string" and length > 0' >/dev/null
               printf "%s\\n" "$output"
           OFFLINE
