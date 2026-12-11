@@ -4,8 +4,10 @@
 #include <QScrollArea>
 #include <QUuid>
 #include "buildmetadata.h"
+#include "viewtransform.h"
 
 #include <cstdio>
+#include <cmath>
 
 static QString shortcutSettingKey(const QAction *action) {
     return "shortcuts/" + action->objectName();
@@ -38,6 +40,11 @@ class Desk : public QMainWindow {
     QScrollArea *pagesView = new QScrollArea;
     QWidget *pagesContainer = new QWidget;
     QVBoxLayout *pagesLayout = nullptr;
+    ViewTransform viewTransform;
+    bool spaceDown = false;
+    bool panning = false;
+    QPoint panPosition;
+    qreal fitScale = 1.0;
     QString currentFile;
     bool loadingDocument = false;
     bool dirty = false;
@@ -50,6 +57,94 @@ class Desk : public QMainWindow {
                 page.strokes=canvas->strokes; page.millimeters=canvas->pageMillimeters;
                 page.paper=canvas->paperStyle; page.gridSpacing=canvas->gridSpacing;
             }
+    }
+    QSizeF pageBaseSize(const Paper *canvas) const {
+        const qreal factor = 760.0 / canvas->pageMillimeters.height();
+        return {canvas->pageMillimeters.width() * factor, 760.0};
+    }
+    void updatePageGeometry() {
+        if(!pagesView || !pagesContainer || !paper) return;
+        const QSize viewport=pagesView->viewport()->size();
+        QSizeF largest;
+        for(auto *widget:pagesContainer->findChildren<QWidget*>()) if(auto *canvas=dynamic_cast<Paper*>(widget)) {
+            const QSizeF base=pageBaseSize(canvas);
+            largest.setWidth(qMax(largest.width(),base.width()));
+            largest.setHeight(largest.height()+base.height()+pagesLayout->spacing());
+        }
+        if(largest.height()>0) largest.setHeight(qMax(0.0,largest.height()-pagesLayout->spacing()));
+        if(largest.isEmpty()) return;
+        fitScale=qMin(1.0,qMin((viewport.width()-32)/largest.width(),(viewport.height()-24)/pageBaseSize(paper).height()));
+        fitScale=qMax(.25,fitScale);
+        viewTransform.set(viewTransform.zoom(),viewTransform.offset());
+        const qreal scale=viewTransform.zoom()*fitScale;
+        qreal widest=0;
+        for(auto *widget:pagesContainer->findChildren<QWidget*>()) if(auto *canvas=dynamic_cast<Paper*>(widget)) {
+            const QSizeF base=pageBaseSize(canvas);
+            QSize size(qRound(base.width()*scale),qRound(base.height()*scale));
+            canvas->setDisplaySize(size);
+            widest=qMax(widest,qreal(size.width()));
+        }
+        pagesContainer->setMinimumWidth(qMax(viewport.width(),qRound(widest+32)));
+        pagesContainer->adjustSize();
+        pagesContainer->updateGeometry();
+        pagesLayout->activate();
+    }
+    void fitPages() {
+        viewTransform.set(1.0,{});
+        pagesView->horizontalScrollBar()->setValue(0);
+        pagesView->verticalScrollBar()->setValue(0);
+        updatePageGeometry();
+    }
+    void zoomPages(qreal factor, QPoint anchor) {
+        const qreal before=viewTransform.zoom();
+        const QPointF contentAnchor=(QPointF(anchor)+QPointF(pagesView->horizontalScrollBar()->value(),pagesView->verticalScrollBar()->value()))/before;
+        viewTransform.zoomAt(factor,anchor,contentAnchor);
+        updatePageGeometry();
+        const qreal ratio=viewTransform.zoom()/before;
+        pagesView->horizontalScrollBar()->setValue(qRound((pagesView->horizontalScrollBar()->value()+anchor.x())*ratio-anchor.x()));
+        pagesView->verticalScrollBar()->setValue(qRound((pagesView->verticalScrollBar()->value()+anchor.y())*ratio-anchor.y()));
+    }
+    bool handleViewEvent(QObject *target,QEvent *event) {
+        if(target!=pagesView->viewport() && target!=pagesView) return false;
+        if(event->type()==QEvent::KeyPress) {
+            auto *key=static_cast<QKeyEvent*>(event);
+            if(key->key()==Qt::Key_Space && !key->isAutoRepeat()) { spaceDown=true; return true; }
+            if((key->modifiers()&Qt::ControlModifier) && (key->key()==Qt::Key_0 || key->key()==Qt::Key_F)) { fitPages(); return true; }
+        }
+        if(event->type()==QEvent::KeyRelease) {
+            auto *key=static_cast<QKeyEvent*>(event);
+            if(key->key()==Qt::Key_Space) { spaceDown=false; panning=false; pagesView->viewport()->unsetCursor(); return true; }
+        }
+        if(event->type()==QEvent::Wheel) {
+            auto *wheel=static_cast<QWheelEvent*>(event);
+            if(wheel->modifiers()&Qt::ControlModifier) {
+                const int delta=wheel->angleDelta().y();
+                QPoint anchor=wheel->position().toPoint();
+                if(target==pagesView) anchor=pagesView->viewport()->mapFrom(pagesView,anchor);
+                if(delta) zoomPages(std::pow(1.0015,delta),anchor);
+                wheel->accept(); return true;
+            }
+        }
+        if(event->type()==QEvent::MouseButtonPress) {
+            auto *mouse=static_cast<QMouseEvent*>(event);
+            if(spaceDown && mouse->button()==Qt::LeftButton) { panning=true; panPosition=mouse->position().toPoint(); pagesView->viewport()->setCursor(Qt::ClosedHandCursor); return true; }
+        }
+        if(event->type()==QEvent::MouseMove && panning) {
+            auto *mouse=static_cast<QMouseEvent*>(event);
+            const QPoint current=mouse->position().toPoint();
+            pagesView->horizontalScrollBar()->setValue(pagesView->horizontalScrollBar()->value()-current.x()+panPosition.x());
+            pagesView->verticalScrollBar()->setValue(pagesView->verticalScrollBar()->value()-current.y()+panPosition.y());
+            panPosition=current; return true;
+        }
+        if(event->type()==QEvent::MouseButtonRelease && panning) { panning=false; pagesView->viewport()->setCursor(Qt::OpenHandCursor); return true; }
+        if(event->type()==QEvent::TabletPress && spaceDown) { panning=true; panPosition=static_cast<QTabletEvent*>(event)->position().toPoint(); return true; }
+        if(event->type()==QEvent::TabletMove && panning) {
+            auto *tablet=static_cast<QTabletEvent*>(event); const QPoint current=tablet->position().toPoint();
+            pagesView->horizontalScrollBar()->setValue(pagesView->horizontalScrollBar()->value()-current.x()+panPosition.x());
+            pagesView->verticalScrollBar()->setValue(pagesView->verticalScrollBar()->value()-current.y()+panPosition.y()); panPosition=current; return true;
+        }
+        if(event->type()==QEvent::TabletRelease && panning) { panning=false; return true; }
+        return false;
     }
     bool confirmDiscard() {
         if(!dirty) return true;
@@ -80,7 +175,7 @@ class Desk : public QMainWindow {
         }
         notebook=Notebook::create(); pageId=notebook.pages.first().id; currentFile.clear();
         paper->setProperty("pageId",pageId); paper->pageMillimeters={297,210}; paper->paperStyle="blank"; paper->gridSpacing=8;
-        paper->setStrokes({}); paper->setFixedHeight(760); paper->setMinimumWidth(900); pagesLayout->addWidget(paper);
+        paper->setStrokes({}); paper->pageMillimeters={297,210}; paper->paperStyle="blank"; paper->gridSpacing=8; paper->setDisplaySize({900,760}); pagesLayout->addWidget(paper); fitPages();
         dirty=false; setWindowTitle("墨伴 · 独立笔记"); context->setPaper(paper); refresh(); scrollPageIntoView(paper);
     }
     void openNotebook() {
@@ -104,18 +199,18 @@ class Desk : public QMainWindow {
             if(first) {
                 first=false; pageId=page.id; paper->setProperty("pageId",page.id);
                 paper->pageMillimeters=page.millimeters; paper->paperStyle=page.paper; paper->gridSpacing=page.gridSpacing;
-                paper->setStrokes(page.strokes); paper->setFixedHeight(760); paper->setMinimumWidth(900); pagesLayout->addWidget(paper);
+                paper->setStrokes(page.strokes); paper->setDisplaySize({900,760}); pagesLayout->addWidget(paper);
             } else addPageWidget(page);
         }
-        loadingDocument=false; dirty=false; setWindowTitle("墨伴 · "+QFileInfo(path).fileName());
+        loadingDocument=false; dirty=false; setWindowTitle("墨伴 · "+QFileInfo(path).fileName()); fitPages();
         activePaper=paper; pageId=notebook.pages.first().id; context->setPaper(paper); refresh(); scrollPageIntoView(paper);
     }
     Paper *addPageWidget(const NotebookPage &page) {
         auto *canvas=new Paper(pagesContainer); canvas->setObjectName("notebookPage");
         canvas->setProperty("pageId",page.id);
         canvas->pageMillimeters=page.millimeters; canvas->paperStyle=page.paper; canvas->gridSpacing=page.gridSpacing;
-        canvas->setStrokes(page.strokes); canvas->tool=paper->tool; canvas->setFixedHeight(760); canvas->setMinimumWidth(900);
-        pagesLayout->addWidget(canvas); canvas->setMinimumWidth(900);
+        canvas->setStrokes(page.strokes); canvas->tool=paper->tool; canvas->setDisplaySize({900,760});
+        pagesLayout->addWidget(canvas); updatePageGeometry();
         canvas->changed=[this,canvas,pageIdForPage=page.id]{
             for(auto &entry:notebook.pages) if(entry.id==pageIdForPage) entry.strokes=canvas->strokes;
             if(canvas==activePaper) refresh();
@@ -253,6 +348,8 @@ protected:
     }
 protected:
     bool eventFilter(QObject *watched,QEvent *event) override {
+        if(handleViewEvent(watched,event)) return true;
+        if((watched==pagesView || watched==pagesView->viewport()) && event->type()==QEvent::Resize) updatePageGeometry();
         if(auto *canvas=dynamic_cast<Paper*>(watched)) {
             if(event->type()==QEvent::Resize && canvas==activePaper) positionNote();
             if(event->type()==QEvent::FocusIn || event->type()==QEvent::MouseButtonPress || event->type()==QEvent::TabletPress)
@@ -325,6 +422,9 @@ public:
         QAction *newPage=documentMenu->addAction("添加下一页");
         QAction *save=documentMenu->addAction("保存笔记…");
         QAction *open=documentMenu->addAction("打开笔记…");
+        auto *viewMenu=menuBar()->addMenu("视图");
+        QAction *fitAction=viewMenu->addAction("适合页面"); fitAction->setShortcut(QKeySequence("Ctrl+0")); fitAction->setObjectName("fitPage");
+        connect(fitAction,&QAction::triggered,this,&Desk::fitPages);
         connect(newDocument,&QAction::triggered,this,[this]{newNotebook();});
         connect(newPage,&QAction::triggered,this,[this]{addNotebookPage();});
         connect(save,&QAction::triggered,this,[this]{saveNotebook();});
@@ -338,9 +438,11 @@ public:
         });
         head->addWidget(layoutChoice); column->addLayout(head);
         auto body=new QHBoxLayout; body->setSpacing(12); column->addLayout(body,1);
-        pagesContainer->setObjectName("notebookPages"); pagesLayout=new QVBoxLayout(pagesContainer); pagesLayout->setContentsMargins(0,0,0,0); pagesLayout->setSpacing(16);
-        paper->setFixedHeight(760); paper->setMinimumWidth(900); pagesLayout->addWidget(paper);
-        pagesView->setWidget(pagesContainer); pagesView->setWidgetResizable(true); pagesView->setAlignment(Qt::AlignHCenter|Qt::AlignTop); pagesView->setObjectName("pagesScrollArea"); body->addWidget(pagesView,1);
+        pagesContainer->setObjectName("notebookPages"); pagesLayout=new QVBoxLayout(pagesContainer); pagesLayout->setContentsMargins(16,12,16,12); pagesLayout->setSpacing(16);
+        paper->setDisplaySize({900,760}); pagesLayout->addWidget(paper);
+        pagesView->setWidget(pagesContainer); pagesView->setWidgetResizable(false); pagesView->setAlignment(Qt::AlignHCenter|Qt::AlignTop); pagesView->setObjectName("pagesScrollArea"); body->addWidget(pagesView,1);
+        pagesView->installEventFilter(this); pagesView->viewport()->installEventFilter(this); pagesView->viewport()->setFocusPolicy(Qt::StrongFocus);
+        pagesView->viewport()->setCursor(Qt::OpenHandCursor); pagesView->viewport()->setMouseTracking(true);
         status->setToolTip("Agent 会话 PID  "+QString::number(QCoreApplication::applicationPid()));
         status->setObjectName("status"); column->addWidget(status);
         auto buildInfo = new QLabel(QString::fromStdString(BuildMetadata::current().displayText()));
@@ -387,7 +489,7 @@ public:
             if (paper->selection.isEmpty()) note->hide();
             else {hint->setText(prompt()); note->show(); positionNote();}
         };
-        paper->installEventFilter(this); refresh();
+        paper->installEventFilter(this); refresh(); updatePageGeometry();
     }
 };
 

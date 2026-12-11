@@ -37,6 +37,20 @@ int main(int argc, char **argv) {
     }
     verify(paper != nullptr, "desktop window exposes a writing canvas");
     verify(paper->strokes.isEmpty(), "new independent notebook starts with a blank page");
+    auto *view = desk.findChild<QScrollArea *>("pagesScrollArea");
+    verify(view, "notebook pages remain in a vertical scroll view");
+    const QPointF zoomAnchor(view->viewport()->width() * .37, view->viewport()->height() * .42);
+    const QPointF beforeZoom = paper->mapFrom(view->viewport(), zoomAnchor);
+    QWheelEvent zoomEvent(zoomAnchor, view->viewport()->mapToGlobal(zoomAnchor.toPoint()), {}, {0, 120},
+                          Qt::NoButton, Qt::ControlModifier, Qt::ScrollUpdate, false);
+    QApplication::sendEvent(view->viewport(), &zoomEvent);
+    app.processEvents();
+    const QPointF afterZoom = paper->mapFrom(view->viewport(), zoomAnchor);
+    verify(zoomEvent.isAccepted() && paper->width() > 900 && QLineF(beforeZoom, afterZoom).length() < 3,
+           "control-wheel zoom keeps its page point beneath the cursor");
+    QTest::keyClick(&desk, Qt::Key_0, Qt::ControlModifier);
+    app.processEvents();
+    verify(paper->width() <= 1100, "fit-page returns a zoomed page to the viewport");
     // Explicit regression fixture: the OCR and lasso baseline uses a known handwritten sample.
     const QList<QPolygonF> demo = {{{.13,.22},{.145,.25},{.16,.22}},{{.16,.22},{.14,.28},{.13,.285}},
         {{.19,.233},{.225,.233}},{{.19,.249},{.225,.249}},{{.253,.222},{.283,.258}},{{.282,.222},{.251,.26}}};

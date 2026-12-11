@@ -62,6 +62,7 @@ public:
     bool canUndo() const { return !past.isEmpty(); }
     bool canRedo() const { return !future.isEmpty(); }
     void setStrokes(const QList<Stroke> &value);
+    void setDisplaySize(QSize size);
 protected:
     void paintEvent(QPaintEvent *) override;
     void mousePressEvent(QMouseEvent *) override;

@@ -71,6 +71,10 @@ QRectF Paper::inkArea() const {
     const auto scale = qMin((width()-194)/pageMillimeters.width(), (height()-24)/pageMillimeters.height());
     return {18, 12, pageMillimeters.width()*scale, pageMillimeters.height()*scale};
 }
+void Paper::setDisplaySize(QSize size) {
+    setMinimumSize(size);
+    resize(size);
+}
 void Paper::setStrokes(const QList<Stroke> &value) { strokes=value; past.clear(); future.clear(); nextId=1; for(const auto &s:strokes) nextId=qMax(nextId,s.id+1); update(); }
 QPointF Paper::toWidget(QPointF p) const {
     const auto r = inkArea();
