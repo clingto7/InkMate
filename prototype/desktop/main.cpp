@@ -268,8 +268,8 @@ class Desk : public QMainWindow {
         const auto current = std::find_if(notebook.pages.cbegin(),notebook.pages.cend(),
             [this](const NotebookPage &page){ return page.id==pageId; });
         if (current == notebook.pages.cend() || !activePaper) return;
-        capturePage();
         const int index = int(std::distance(notebook.pages.cbegin(),current)) + 1;
+        capturePage();
         NotebookPage page;
         page.id=freshId();
         page.millimeters=activePaper->pageMillimeters;
