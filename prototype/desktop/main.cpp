@@ -23,6 +23,7 @@
 #include <QTemporaryDir>
 #include <QFileDialog>
 #include <QMessageBox>
+#include <QIcon>
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
 #include <memory>
@@ -1023,6 +1024,7 @@ int main(int argc,char **argv) {
         return readAgentContext(cli.arguments().value(2),cli.arguments().at(1)=="--watch-context");
     }
     QApplication app(argc,argv);
+    app.setWindowIcon(QIcon(":/inkmate/app-icon.png"));
     app.setOrganizationName("InkMate");
     app.setApplicationName("墨伴");
     std::unique_ptr<QTemporaryDir> verificationRoot;

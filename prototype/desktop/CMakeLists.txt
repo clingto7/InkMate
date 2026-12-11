@@ -39,7 +39,38 @@ target_compile_definitions(InkMateBuildMetadata PRIVATE
 
 set(INKMATE_DESK_SOURCES paper.cpp brush.cpp paperdialog.cpp livecontext.cpp privatepython.cpp pdfdocument.cpp pdfexport.cpp recovery.cpp viewtransform.cpp classroomverification.cpp)
 
-add_executable(InkMatePrototype MACOSX_BUNDLE WIN32 main.cpp ${INKMATE_DESK_SOURCES})
+# A selected derivative bundle is generated once on the authoring Mac and
+# checked in here. Target builds only consume the ready-to-use native assets.
+set(INKMATE_ICON_DIR "${CMAKE_CURRENT_SOURCE_DIR}/icons" CACHE PATH "Prepared selected icon derivative bundle")
+set(INKMATE_ICON_SOURCES)
+if(EXISTS "${INKMATE_ICON_DIR}/InkMate.svg")
+    foreach(required IN ITEMS InkMate.ico InkMate.icns hicolor/256x256/apps/inkmate.png hicolor/scalable/apps/inkmate.svg)
+        if(NOT EXISTS "${INKMATE_ICON_DIR}/${required}")
+            message(FATAL_ERROR "Selected icon bundle is incomplete: missing ${INKMATE_ICON_DIR}/${required}")
+        endif()
+    endforeach()
+    set(INKMATE_ICON_PNG "${INKMATE_ICON_DIR}/hicolor/256x256/apps/inkmate.png")
+    if(APPLE)
+        set(INKMATE_MAC_ICON "${INKMATE_ICON_DIR}/InkMate.icns")
+        set_source_files_properties("${INKMATE_MAC_ICON}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+        list(APPEND INKMATE_ICON_SOURCES "${INKMATE_MAC_ICON}")
+    elseif(WIN32)
+        set(INKMATE_WINDOWS_ICON "${INKMATE_ICON_DIR}/InkMate.ico")
+        file(TO_NATIVE_PATH "${INKMATE_WINDOWS_ICON}" INKMATE_WINDOWS_ICON_NATIVE)
+        string(REPLACE "\\" "\\\\" INKMATE_WINDOWS_ICON_RC_PATH "${INKMATE_WINDOWS_ICON_NATIVE}")
+        file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/InkMateIcon.rc" "IDI_ICON1 ICON \"${INKMATE_WINDOWS_ICON_RC_PATH}\"\n")
+        list(APPEND INKMATE_ICON_SOURCES "${CMAKE_CURRENT_BINARY_DIR}/InkMateIcon.rc")
+    endif()
+endif()
+
+add_executable(InkMatePrototype MACOSX_BUNDLE WIN32 main.cpp ${INKMATE_DESK_SOURCES} ${INKMATE_ICON_SOURCES})
+if(EXISTS "${INKMATE_ICON_DIR}/InkMate.svg")
+    set_source_files_properties("${INKMATE_ICON_PNG}" PROPERTIES QT_RESOURCE_ALIAS "app-icon.png")
+    qt_add_resources(InkMatePrototype app_icon PREFIX "/inkmate" FILES "${INKMATE_ICON_PNG}")
+    if(UNIX AND NOT APPLE)
+        install(DIRECTORY "${INKMATE_ICON_DIR}/hicolor/" DESTINATION "share/icons/hicolor")
+    endif()
+endif()
 target_link_libraries(InkMatePrototype PRIVATE Qt6::Widgets Qt6::Network Qt6::PrintSupport)
 target_link_libraries(InkMatePrototype PRIVATE InkMateBuildMetadata)
 set_target_properties(InkMatePrototype PROPERTIES
@@ -48,6 +79,9 @@ set_target_properties(InkMatePrototype PROPERTIES
     MACOSX_BUNDLE_SHORT_VERSION_STRING "${INKMATE_BUILD_VERSION}"
     MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
 )
+if(APPLE AND EXISTS "${INKMATE_ICON_DIR}/InkMate.svg")
+    set_target_properties(InkMatePrototype PROPERTIES MACOSX_BUNDLE_ICON_FILE "InkMate.icns")
+endif()
 if(APPLE)
     set_target_properties(InkMatePrototype PROPERTIES INSTALL_RPATH "@executable_path/../Frameworks")
 elseif(UNIX)
