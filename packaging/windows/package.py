@@ -87,9 +87,13 @@ def stage_runtime(stage: pathlib.Path, runtime_source: pathlib.Path) -> None:
 
 def write_installer(stage: pathlib.Path, version: str) -> pathlib.Path:
     installer = stage / "Install-InkMate.ps1"
-    installer.write_text(r'''$ErrorActionPreference = 'Stop'
+    installer.write_text(r'''param([string]$InstallRoot)
+$ErrorActionPreference = 'Stop'
 $source = Split-Path -Parent $MyInvocation.MyCommand.Path
-$destination = Join-Path $env:LOCALAPPDATA 'Programs/InkMate'
+if ([string]::IsNullOrWhiteSpace($InstallRoot)) {
+    $InstallRoot = Join-Path $env:LOCALAPPDATA 'Programs/InkMate'
+}
+$destination = $InstallRoot
 New-Item -ItemType Directory -Force $destination | Out-Null
 Copy-Item (Join-Path $source 'bin') $destination -Recurse -Force
 Copy-Item (Join-Path $source 'plugins') $destination -Recurse -Force

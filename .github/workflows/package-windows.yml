@@ -6,6 +6,7 @@ on:
     branches: ["ticket/5-windows"]
 
 permissions:
+  actions: read
   contents: read
 
 concurrency:
@@ -45,9 +46,12 @@ jobs:
       - name: Confirm native runner architecture
         shell: pwsh
         run: |
+          $os = Get-CimInstance Win32_OperatingSystem
           $actual = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
           $expected = if ('${{ matrix.arch }}' -eq 'arm64') { 'Arm64' } else { 'X64' }
           if ($actual -ne $expected) { throw "Expected native $expected runner, got $actual" }
+          "INKMATE_VALIDATION_OS=$($os.Caption) $($os.Version)" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "INKMATE_VALIDATION_ARCH=$actual" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Set up native compiler toolchain
         uses: ilammy/msvc-dev-cmd@v1
@@ -176,10 +180,21 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Download final package artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: inkmate-windows-${{ matrix.arch }}-${{ github.sha }}
-          path: package
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json'; 'X-GitHub-Api-Version' = '2022-11-28' }
+          $runUrl = "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID/artifacts?per_page=100"
+          $artifacts = (Invoke-RestMethod -Headers $headers -Uri $runUrl).artifacts
+          $expected = "inkmate-windows-${{ matrix.arch }}-$env:GITHUB_SHA"
+          $artifact = $artifacts | Where-Object { $_.name -eq $expected -and -not $_.expired }
+          if (-not $artifact) { throw "Published run artifact $expected is missing or expired" }
+          New-Item -ItemType Directory -Force package | Out-Null
+          Invoke-WebRequest -Headers $headers -Uri $artifact.archive_download_url -OutFile (Join-Path $PWD 'package/package.zip')
+          "INKMATE_PACKAGE_ARTIFACT_URL=$($artifact.archive_download_url)" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "INKMATE_PACKAGE_ARTIFACT_ID=$($artifact.id)" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Require #4 installed-app OCR verifier
         shell: pwsh
@@ -193,26 +208,69 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $archive = Get-ChildItem package -Filter '*.zip' | Select-Object -First 1
+          $packageHash = (Get-FileHash $archive.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "INKMATE_PACKAGE_SHA256=$packageHash" | Out-File -FilePath $env:GITHUB_ENV -Append
           Expand-Archive $archive.FullName package/unpacked -Force
           $installer = Join-Path $PWD 'package/unpacked/InkMate/Install-InkMate.ps1'
-          powershell -NoProfile -ExecutionPolicy Bypass -File $installer
-          $installed = Join-Path $env:LOCALAPPDATA 'Programs/InkMate/bin/InkMatePrototype.exe'
-          $python = Join-Path $env:LOCALAPPDATA 'Programs/InkMate/bin/ocr-runtime/python.exe'
-          New-NetFirewallRule -DisplayName 'InkMate offline acceptance app' -Direction Outbound -Program $installed -Action Block | Out-Null
-          New-NetFirewallRule -DisplayName 'InkMate offline acceptance Python' -Direction Outbound -Program $python -Action Block | Out-Null
+          $profile = Join-Path $env:RUNNER_TEMP 'inkmate-clean-profile'
+          $localAppData = Join-Path $profile 'AppData/Local'
+          $roamingAppData = Join-Path $profile 'AppData/Roaming'
+          $installRoot = Join-Path $localAppData 'Programs/InkMate'
+          New-Item -ItemType Directory -Force $profile, $localAppData, $roamingAppData | Out-Null
+          $env:USERPROFILE = $profile
+          $env:LOCALAPPDATA = $localAppData
+          $env:APPDATA = $roamingAppData
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          Remove-Item Env:PYTHONPATH, Env:PYTHONHOME, Env:QT_PLUGIN_PATH, Env:QT_QPA_PLATFORM_PLUGIN_PATH, Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue
+          $env:QT_DEBUG_PLUGINS = '1'
+          $env:QT_QPA_PLATFORM = 'windows'
+          powershell -NoProfile -ExecutionPolicy Bypass -File $installer -InstallRoot $installRoot
+          $installed = Join-Path $installRoot 'bin/InkMatePrototype.exe'
+          $python = Join-Path $installRoot 'bin/ocr-runtime/python.exe'
+          $buildInfo = Get-Content (Join-Path $installRoot 'build-info.txt') -Raw
+          $version = [regex]::Match($buildInfo, '(?m)^version=(.+)$').Groups[1].Value.Trim()
+          $commit = [regex]::Match($buildInfo, '(?m)^commit=(.+)$').Groups[1].Value.Trim()
+          if (-not $version -or -not $commit) { throw "Installed package build metadata is incomplete: $buildInfo" }
+          $buildOutput = & $installed --build-info 2>&1
+          if ($LASTEXITCODE -ne 0) { throw 'Installed app could not report build metadata' }
+          $evidencePath = Join-Path $env:RUNNER_TEMP 'offline-ocr-evidence.json'
+          $firewallNames = @("InkMate offline acceptance app $env:GITHUB_RUN_ID ${{ matrix.arch }}", "InkMate offline acceptance Python $env:GITHUB_RUN_ID ${{ matrix.arch }}")
           try {
-            $env:QT_QPA_PLATFORM = 'offscreen'
-            $stdout = Join-Path $env:RUNNER_TEMP 'offline-ocr.json'
-            $stderr = Join-Path $env:RUNNER_TEMP 'offline-ocr.log'
-            $run = Start-Process -FilePath $installed -ArgumentList '--verify-offline-ocr' -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+            New-NetFirewallRule -DisplayName $firewallNames[0] -Direction Outbound -Program $installed -Action Block | Out-Null
+            New-NetFirewallRule -DisplayName $firewallNames[1] -Direction Outbound -Program $python -Action Block | Out-Null
+            $stdout = Join-Path $env:RUNNER_TEMP 'offline-ocr.stdout.json'
+            $stderr = Join-Path $env:RUNNER_TEMP 'offline-ocr.stderr.log'
+            $run = Start-Process -FilePath $installed -ArgumentList '--verify-offline-ocr' -PassThru -WorkingDirectory (Join-Path $installRoot 'bin') -RedirectStandardOutput $stdout -RedirectStandardError $stderr
             if (-not $run.WaitForExit(90000)) { $run.Kill(); throw 'Offline verifier timed out' }
+            $run.Refresh()
             Get-Content $stderr
             Get-Content $stdout
             if ($run.ExitCode -ne 0) { throw "Installed verifier exit code $($run.ExitCode)" }
             $evidence = Get-Content $stdout -Raw | ConvertFrom-Json
             if ([string]::IsNullOrWhiteSpace($evidence.transcription)) { throw 'Offline verifier reported empty transcription on stdout' }
-            Write-Output "Verified transcription: $($evidence.transcription)"
+            if ($evidence.window -ne 'normal') { throw "Verifier did not use the normal Qt GUI path: $($evidence | ConvertTo-Json -Compress)" }
+            $evidence | Add-Member -NotePropertyName packageSha256 -NotePropertyValue $packageHash
+            $evidence | Add-Member -NotePropertyName packageName -NotePropertyValue $archive.Name
+            $evidence | Add-Member -NotePropertyName os -NotePropertyValue $env:INKMATE_VALIDATION_OS
+            $evidence | Add-Member -NotePropertyName architecture -NotePropertyValue $env:INKMATE_VALIDATION_ARCH
+            $evidence | Add-Member -NotePropertyName workflowRunUrl -NotePropertyValue "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+            $evidence | Add-Member -NotePropertyName workflowRef -NotePropertyValue $env:GITHUB_REF
+            $evidence | Add-Member -NotePropertyName packageArtifactUrl -NotePropertyValue $env:INKMATE_PACKAGE_ARTIFACT_URL
+            $evidence | Add-Member -NotePropertyName packageArtifactId -NotePropertyValue $env:INKMATE_PACKAGE_ARTIFACT_ID
+            $evidence | ConvertTo-Json -Depth 10 | Set-Content $evidencePath
+            if (Select-String -Path $stderr -Pattern 'could not find the Qt platform plugin|no Qt platform plugin|from "offscreen"' -Quiet) { throw 'Qt normal windows platform plugin was not active' }
+            Get-Content $evidencePath
           } finally {
-            Remove-NetFirewallRule -DisplayName 'InkMate offline acceptance app' -ErrorAction SilentlyContinue
-            Remove-NetFirewallRule -DisplayName 'InkMate offline acceptance Python' -ErrorAction SilentlyContinue
+            Get-NetFirewallRule -DisplayName $firewallNames[0] -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+            Get-NetFirewallRule -DisplayName $firewallNames[1] -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
           }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: inkmate-windows-${{ matrix.arch }}-offline-evidence-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/offline-ocr-evidence.json
+            ${{ runner.temp }}/offline-ocr.stdout.json
+            ${{ runner.temp }}/offline-ocr.stderr.log
+          if-no-files-found: warn
+          retention-days: 14
