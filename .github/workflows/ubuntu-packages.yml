@@ -79,7 +79,7 @@ jobs:
           fi
           test -x staging/lib/inkmate/ocr-runtime/bin/python3
           runtime="$PWD/staging/lib/inkmate/ocr-runtime"
-          uv pip install --python "$runtime/bin/python3" --require-hashes --no-deps -r "packaging/ubuntu/requirements-$(uname -m).txt"
+          uv pip install --target "$runtime/lib/python3.11/site-packages" --python "$runtime/bin/python3" --require-hashes --no-deps -r "packaging/ubuntu/requirements-$(uname -m).txt"
           "$PWD/staging/lib/inkmate/ocr-runtime/bin/python3" -c 'from importlib.metadata import version; import rapidocr, onnxruntime, pypdfium2_raw; print(version("rapidocr"), version("onnxruntime"))'
           "$PWD/staging/lib/inkmate/ocr-runtime/bin/python3" -c 'from PIL import Image; from rapidocr import RapidOCR; import numpy as np; RapidOCR()(np.full((96, 512, 3), 255, dtype=np.uint8))'
           test -d "$runtime/lib/python3.11/site-packages/rapidocr/models"
