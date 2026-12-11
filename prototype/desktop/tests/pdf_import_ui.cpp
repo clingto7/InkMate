@@ -309,6 +309,83 @@ int main(int argc, char **argv) {
         verify(edited->pages[i].sourcePdfPage == expected->pages[i].sourcePdfPage &&
                edited->pages[i].strokes.size() == pages[i]->strokes.size(),
                "save preserves each mapped page and its edited ink");
+
+    auto drawMark = [&](Paper *canvas, QPointF normalized) {
+        const auto area = canvas->inkArea();
+        const QPoint start(qRound(area.left() + normalized.x() * area.width()),
+                           qRound(area.top() + normalized.y() * area.height()));
+        const QPoint end(start.x() + 8, start.y() + 6);
+        QTest::mousePress(canvas, Qt::LeftButton, {}, start);
+        QTest::mouseMove(canvas, end);
+        QTest::mouseRelease(canvas, Qt::LeftButton, {}, end);
+        app.processEvents();
+    };
+    Paper *thirdLecturePage = nullptr;
+    Paper *fourthLecturePage = nullptr;
+    for (auto *widget : desk.findChildren<QWidget *>())
+        if (auto *canvas = dynamic_cast<Paper *>(widget)) {
+            if (canvas->property("sourcePdfPage").toInt() == 2) thirdLecturePage = canvas;
+            if (canvas->property("sourcePdfPage").toInt() == 3) fourthLecturePage = canvas;
+        }
+    verify(thirdLecturePage && fourthLecturePage,
+           "the mixed-orientation lecture pages on either side of the insertion are available");
+    if (thirdLecturePage && fourthLecturePage) {
+        drawMark(thirdLecturePage, {.23, .36});
+        drawMark(fourthLecturePage, {.71, .64});
+        drawMark(thirdLecturePage, {.15, .18});
+        const auto originalThirdId = thirdLecturePage->property("pageId").toString();
+        const auto originalFourthId = fourthLecturePage->property("pageId").toString();
+        const auto thirdStrokes = thirdLecturePage->strokes;
+        const auto fourthStrokes = fourthLecturePage->strokes;
+        verify(!thirdStrokes.isEmpty() && !fourthStrokes.isEmpty(),
+               "UI marks are present on both source pages before insertion");
+
+        QAction *insertPage = action(desk, "在当前页后插入空白页");
+        verify(insertPage, "the notebook menu exposes insertion after the current page");
+        if (insertPage) {
+            insertPage->trigger();
+            app.processEvents();
+            insertPage->trigger();
+            app.processEvents();
+            auto *saveAfterInsert = action(desk, "保存笔记…");
+            verify(saveAfterInsert, "inserted lecture pages can use the normal save action");
+            if (saveAfterInsert) saveAfterInsert->trigger();
+            app.processEvents();
+
+            verifyFileDialog(desk, "打开笔记…", notebookPathForTest,
+                             "the inserted lecture pages reopen through the normal notebook action");
+            app.processEvents();
+            QFile insertedFile(notebookPathForTest);
+            verify(insertedFile.open(QIODevice::ReadOnly), "inserted notebook can be read after reopen");
+            const auto inserted = Notebook::fromJson(QJsonDocument::fromJson(insertedFile.readAll()).object());
+            verify(inserted && inserted->pages.size() == 6,
+                   "two inserted blank pages persist in the lecture notebook");
+            if (inserted && inserted->pages.size() == 6) {
+                const QList<int> expectedSources = {0, 1, 2, -1, -1, 3};
+                for (int i = 0; i < expectedSources.size(); ++i)
+                    verify(inserted->pages[i].sourcePdfPage == expectedSources[i],
+                           "reopened page order is lecture 3, two blank pages, then lecture 4");
+                const auto &insertedThird = inserted->pages[2];
+                verify(insertedThird.id == originalThirdId && inserted->pages[5].id == originalFourthId,
+                       "the original lecture page identities remain attached to their PDF pages");
+                verify(insertedThird.strokes.size() == thirdStrokes.size() &&
+                       inserted->pages[5].strokes.size() == fourthStrokes.size(),
+                       "both original lecture pages retain their annotations after save and reopen");
+                for (int i = 0; i < thirdStrokes.size(); ++i)
+                    verify(insertedThird.strokes[i].id == thirdStrokes[i].id &&
+                           insertedThird.strokes[i].samples.first().page == thirdStrokes[i].samples.first().page,
+                           "third-page annotation identities and alignment survive insertion");
+                for (int i = 0; i < fourthStrokes.size(); ++i)
+                    verify(inserted->pages[5].strokes[i].id == fourthStrokes[i].id &&
+                           inserted->pages[5].strokes[i].samples.first().page == fourthStrokes[i].samples.first().page,
+                           "fourth-page annotation identities and alignment survive insertion");
+                for (int i = 3; i <= 4; ++i)
+                    verify(inserted->pages[i].strokes.isEmpty() &&
+                           inserted->pages[i].millimeters == insertedThird.millimeters,
+                           "blank insertion pages inherit the preceding page size and start without ink");
+            }
+        }
+    }
     const QString notebookOutput = qEnvironmentVariable("INKMATE_PDF_NOTEBOOK_OUT");
     if (!notebookOutput.isEmpty()) {
         QDir().mkpath(QFileInfo(notebookOutput).absolutePath());
