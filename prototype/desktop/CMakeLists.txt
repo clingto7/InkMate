@@ -22,9 +22,6 @@ endif()
 if(NOT INKMATE_BUILD_COMMIT_FULL)
     set(INKMATE_BUILD_COMMIT_FULL "unknown")
 endif()
-set(INKMATE_BUILD_COMMIT_FULL "${INKMATE_BUILD_COMMIT_FULL}" CACHE STRING "Full source revision for build metadata")
-string(SUBSTRING "${INKMATE_BUILD_COMMIT_FULL}" 0 12 INKMATE_BUILD_COMMIT)
-set(INKMATE_BUILD_COMMIT "${INKMATE_BUILD_COMMIT}" CACHE STRING "Short source revision for build metadata")
 set(INKMATE_BUILD_VERSION "${PROJECT_VERSION}-dev" CACHE STRING "InkMate build version")
 set(INKMATE_BUILD_CHANNEL "development" CACHE STRING "InkMate build channel")
 file(WRITE "${CMAKE_BINARY_DIR}/build-info.txt"
@@ -44,9 +41,9 @@ target_link_libraries(InkMatePrototype PRIVATE Qt6::Widgets Qt6::Network)
 target_link_libraries(InkMatePrototype PRIVATE InkMateBuildMetadata)
 set_target_properties(InkMatePrototype PROPERTIES
     MACOSX_BUNDLE_BUNDLE_NAME "墨伴"
+    MACOSX_BUNDLE_GUI_IDENTIFIER "org.inkmate.desktop"
     MACOSX_BUNDLE_SHORT_VERSION_STRING "${INKMATE_BUILD_VERSION}"
     MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
-    MACOSX_DEPLOYMENT_TARGET "14.0"
 )
 if(APPLE)
     set_target_properties(InkMatePrototype PROPERTIES INSTALL_RPATH "@executable_path/../Frameworks")
