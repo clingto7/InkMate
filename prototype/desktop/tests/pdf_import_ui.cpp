@@ -2,8 +2,10 @@
 #include "../main.cpp"
 #undef main
 
+#include "../pdfdocument.h"
 #include <QtTest>
 #include <QSaveFile>
+#include <QTemporaryDir>
 #include <stdexcept>
 
 static QByteArray sampleLecturePdf() {
@@ -198,6 +200,35 @@ int main(int argc, char **argv) {
         }
     }
     verify(pages.size() == expected->pages.size(), "all lecture pages are present after open");
+
+    if (qEnvironmentVariableIsSet("INKMATE_PDF_VERIFY_RECOVERY")) {
+        QTemporaryDir recoveryDirectory;
+        verify(recoveryDirectory.isValid(), "isolated PDF recovery directory is available");
+        RecoveryStore store(recoveryDirectory.path());
+        const QString checkpointPath = store.checkpointPath(expected->id, "pdf-acceptance");
+        auto lock = store.acquire(checkpointPath);
+        verify(lock != nullptr, "PDF recovery checkpoint lock is acquired");
+        QString error;
+        verify(store.write(checkpointPath, *expected, *lock, notebookPathForTest, &error),
+               "PDF-backed notes are written to the crash-recovery envelope");
+        Notebook recovered;
+        QString recoveredPath;
+        verify(store.read(checkpointPath, &recovered, &recoveredPath, &error) &&
+               recovered.embeddedPdf == source && recovered.pages.size() == expected->pages.size(),
+               "recovery restores the embedded PDF and page-source mappings");
+        const auto rendered = PdfDocument::render(recovered.embeddedPdf, &error);
+        verify(rendered && rendered->size() == recovered.pages.size(),
+               "recovery loader can render all PDF pages from embedded bytes");
+        for (int i = 0; i < recovered.pages.size(); ++i) {
+            auto &page = recovered.pages[i];
+            page.sourcePagePng = (*rendered)[page.sourcePdfPage].png;
+            QImage base;
+            verify(base.loadFromData(page.sourcePagePng, "PNG") &&
+                   qAbs(qreal(base.width()) / base.height() -
+                        page.millimeters.width() / page.millimeters.height()) < .01,
+                   "recovered PDF page base matches its saved physical page size");
+        }
+    }
 
     Paper *editedPage = nullptr;
     for (auto *page : pages) if (!page->strokes.isEmpty()) { editedPage = page; break; }
