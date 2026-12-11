@@ -8,17 +8,7 @@
 #include <QProcess>
 #include <QElapsedTimer>
 
-#ifdef INKMATE_HAS_PRIVATE_PYTHON
 #include "privatepython.h"
-#else
-#ifndef OCR_PYTHON
-#define OCR_PYTHON "python3"
-#endif
-// Temporary development-test fallback until the packaged runtime helper is merged.
-static QString configurePrivatePython(QProcess &) {
-    return qEnvironmentVariable("INKMATE_OCR_PYTHON", QStringLiteral(OCR_PYTHON));
-}
-#endif
 
 static bool sendBytes(QProcess &process, const QByteArray &bytes, QString *error) {
     if (process.write(bytes) != bytes.size()) {

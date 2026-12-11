@@ -190,21 +190,25 @@ void Paper::paintEvent(QPaintEvent *) {
         p.setPen(QPen(QColor("#e4e6dc"),1));
         const qreal requestedStepX=gridSpacing*ink.width()/pageMillimeters.width();
         const qreal requestedStepY=gridSpacing*ink.height()/pageMillimeters.height();
-        if(std::isfinite(requestedStepX) && std::isfinite(requestedStepY) && requestedStepX>=2 && requestedStepY>=2) {
+        if (std::isfinite(requestedStepX) && std::isfinite(requestedStepY) &&
+            requestedStepX>=2 && requestedStepY>=2) {
             const int stepX=qRound(qMin<qreal>(10000,requestedStepX));
             const int stepY=qRound(qMin<qreal>(10000,requestedStepY));
-            for(int y=qRound(ink.top()+stepY);y<ink.bottom();y+=stepY) p.drawLine(QPointF(ink.left(),y),QPointF(ink.right(),y));
+            for (int y=qRound(ink.top()+stepY);y<ink.bottom();y+=stepY) p.drawLine(QPointF(ink.left(),y),QPointF(ink.right(),y));
             for(int x=qRound(ink.left()+stepX);x<ink.right();x+=stepX) p.drawLine(QPointF(x,ink.top()),QPointF(x,ink.bottom()));
         }
     } else if (paperStyle=="ruled") {
         const qreal requestedSpacing=ruledSpacing*ink.height()/pageMillimeters.height();
         const qreal requestedLength=ruledLength*ink.width()/pageMillimeters.width();
         const qreal requestedWidth=ruledWidth*ink.width()/pageMillimeters.width();
-        if(std::isfinite(requestedSpacing) && std::isfinite(requestedLength) && std::isfinite(requestedWidth) && requestedSpacing>=2 && requestedLength>0 && requestedWidth>0) {
+        if (std::isfinite(requestedSpacing) && std::isfinite(requestedLength) &&
+            std::isfinite(requestedWidth) && requestedSpacing>=2 &&
+            requestedLength>0 && requestedWidth>0) {
             const int spacing=qRound(qMin<qreal>(10000,requestedSpacing));
             const int length=qRound(qBound<qreal>(1,requestedLength,ink.width()));
             p.setPen(QPen(QColor("#e4e6dc"),qBound<qreal>(1,requestedWidth,100)));
-            for(int y=qRound(ink.top()+spacing);y<ink.bottom();y+=spacing) p.drawLine(QPointF(ink.left(),y),QPointF(ink.left()+length,y));
+            for(int y=qRound(ink.top()+spacing);y<ink.bottom();y+=spacing)
+                p.drawLine(QPointF(ink.left(),y),QPointF(ink.left()+length,y));
         }
     }
     p.setRenderHint(QPainter::Antialiasing);

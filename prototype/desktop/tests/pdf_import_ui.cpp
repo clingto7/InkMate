@@ -3,6 +3,7 @@
 #undef main
 
 #include <QtTest>
+#include <QSaveFile>
 #include <stdexcept>
 
 static QByteArray sampleLecturePdf() {
@@ -41,27 +42,50 @@ static QAction *action(Desk &desk, const QString &label) {
     return nullptr;
 }
 
-static bool chooseFileDialog(QWidget &owner, const QString &actionLabel, const QString &path) {
+static bool chooseFileDialog(QWidget &owner, const QString &actionLabel, const QString &path,
+                             QString *modalError = nullptr) {
     bool selected = false;
+    if (modalError) modalError->clear();
+    QElapsedTimer deadline;
+    deadline.start();
     QTimer poll;
     poll.setInterval(10);
     QObject::connect(&poll, &QTimer::timeout, &owner, [&] {
-        auto *file = qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
-        if (!file) return;
+        auto *modal = QApplication::activeModalWidget();
+        auto *file = qobject_cast<QFileDialog *>(modal);
+        if (!file) {
+            if (auto *message = qobject_cast<QMessageBox *>(modal)) {
+                if (modalError) *modalError = message->text();
+                if (auto *ok = message->button(QMessageBox::Ok)) ok->click();
+                else static_cast<QDialog *>(message)->accept();
+                return;
+            }
+            if (modal && deadline.elapsed() > 10000) {
+                if (modalError) *modalError = "Unexpected modal dialog: " + modal->windowTitle();
+                static_cast<QDialog *>(modal)->reject();
+            }
+            return;
+        }
         file->setDirectory(QFileInfo(path).absolutePath());
+        for (auto *edit : file->findChildren<QLineEdit *>()) edit->setText(path);
         file->selectFile(path);
         const auto chosen = file->selectedFiles();
         if (!chosen.isEmpty() && QDir::cleanPath(QFileInfo(chosen.first()).absoluteFilePath()) ==
                                  QDir::cleanPath(QFileInfo(path).absoluteFilePath())) {
             selected = true;
-            file->accept();
+            static_cast<QDialog *>(file)->accept();
+        }
+        if (!selected && deadline.elapsed() > 10000) {
+            if (modalError) *modalError = "File picker did not accept the requested path";
+            static_cast<QDialog *>(file)->reject();
         }
     });
     poll.start();
     auto *trigger = action(static_cast<Desk &>(owner), actionLabel);
     if (trigger) trigger->trigger();
+    else if (modalError) *modalError = "Requested menu action is missing: " + actionLabel;
     poll.stop();
-    return selected;
+    return selected && (!modalError || modalError->isEmpty());
 }
 
 static void verify(bool test, const char *message) {
@@ -69,7 +93,16 @@ static void verify(bool test, const char *message) {
     qInfo().noquote() << message;
 }
 
+static void verifyFileDialog(Desk &desk, const QString &actionLabel, const QString &path,
+                             const QString &purpose) {
+    QString error;
+    const bool accepted = chooseFileDialog(desk, actionLabel, path, &error);
+    const QByteArray message = (error.isEmpty() ? purpose : purpose + ": " + error).toUtf8();
+    verify(accepted, message.constData());
+}
+
 int main(int argc, char **argv) {
+    QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     QApplication app(argc, argv);
     app.setOrganizationName("InkMate");
     app.setApplicationName("墨伴");
@@ -77,81 +110,172 @@ int main(int argc, char **argv) {
     verify(temporary.isValid(), "temporary acceptance directory is available");
     const QString sourcePath = temporary.filePath("fresh-original.pdf");
     const QString notebookPath = temporary.filePath("portable-lecture.inkmate");
+    const QString notebookInput = qEnvironmentVariable("INKMATE_PDF_NOTEBOOK_IN");
     QByteArray source = sampleLecturePdf();
     const QString fixture = qEnvironmentVariable("INKMATE_PDF_FIXTURE");
-    if (!fixture.isEmpty()) {
+    if (notebookInput.isEmpty() && !fixture.isEmpty()) {
         QFile input(fixture);
         verify(input.open(QIODevice::ReadOnly), "acceptance fixture can be read");
         source = input.readAll();
     }
-    QFile sourceFile(sourcePath);
-    verify(sourceFile.open(QIODevice::WriteOnly) && sourceFile.write(source) == source.size(),
-           "fresh temporary original PDF is written");
-    sourceFile.close();
 
     Desk desk;
     desk.show();
     app.processEvents();
-    verify(chooseFileDialog(desk, "导入 PDF 讲义…", sourcePath), "UI imports the PDF lecture");
-    app.processEvents();
+
+    QString notebookPathForTest;
+    if (!notebookInput.isEmpty()) {
+        notebookPathForTest = notebookInput;
+        QFile input(notebookInput);
+        verify(input.open(QIODevice::ReadOnly), "cross-machine notebook file can be read");
+        const auto imported = Notebook::fromJson(QJsonDocument::fromJson(input.readAll()).object());
+        verify(imported && !imported->embeddedPdf.isEmpty(), "cross-machine notebook embeds the lecture PDF");
+        source = imported->embeddedPdf;
+        verifyFileDialog(desk, "打开笔记…", notebookPathForTest,
+                         "normal UI opens the transferred notebook without its original PDF");
+    } else {
+        QFile sourceFile(sourcePath);
+        verify(sourceFile.open(QIODevice::WriteOnly) && sourceFile.write(source) == source.size(),
+               "fresh temporary original PDF is written");
+        sourceFile.close();
+        verifyFileDialog(desk, "导入 PDF 讲义…", sourcePath, "UI imports the PDF lecture");
+        app.processEvents();
+
+        Paper *rotated = nullptr;
+        Paper *cropped = nullptr;
+        for (auto *widget : desk.findChildren<QWidget *>())
+            if (auto *page = dynamic_cast<Paper *>(widget)) {
+                if (page->property("sourcePdfPage").toInt() == 2) rotated = page;
+                if (page->property("sourcePdfPage").toInt() == 3) cropped = page;
+            }
+        verify(rotated && qAbs(rotated->pageMillimeters.width() - 279.4) < .02 &&
+               qAbs(rotated->pageMillimeters.height() - 215.9) < .02,
+               "rotated PDF page keeps its effective landscape size");
+        verify(cropped && qAbs(cropped->pageMillimeters.width() - 139.7) < .02 &&
+               qAbs(cropped->pageMillimeters.height() - 197.202) < .03,
+               "cropped PDF page keeps the crop box dimensions");
+        verifyFileDialog(desk, "保存笔记…", notebookPath, "the single-file PDF notebook is saved");
+        notebookPathForTest = notebookPath;
+        verify(QFile::remove(sourcePath), "fresh temporary original is removed");
+        verifyFileDialog(desk, "打开笔记…", notebookPathForTest,
+                         "notebook reopens without the original PDF");
+        app.processEvents();
+    }
+
+    QFile portableFile(notebookPathForTest);
+    verify(portableFile.open(QIODevice::ReadOnly), "saved portable notebook can be read");
+    auto expected = Notebook::fromJson(QJsonDocument::fromJson(portableFile.readAll()).object());
+    verify(expected && expected->embeddedPdf == source && expected->pages.size() == 4,
+           "notebook contains the exact original PDF bytes and page-source mappings");
 
     QList<Paper *> pages;
-    for (auto *widget : desk.findChildren<QWidget *>())
-        if (auto *page = dynamic_cast<Paper *>(widget); page && page->property("sourcePdfPage").toInt() >= 0)
-            pages.append(page);
-    verify(pages.size() == 4, "the notebook contains one page for each PDF source page");
-    Paper *rotated = nullptr;
-    Paper *cropped = nullptr;
-    for (auto *page : pages) {
-        verify(!page->sourcePagePng.isEmpty(), "each notebook page holds a compressed real PDF render");
-        if (page->property("sourcePdfPage").toInt() == 2) rotated = page;
-        if (page->property("sourcePdfPage").toInt() == 3) cropped = page;
+    for (const auto &expectedPage : expected->pages) {
+        Paper *canvas = nullptr;
+        for (auto *widget : desk.findChildren<QWidget *>())
+            if (auto *page = dynamic_cast<Paper *>(widget); page &&
+                page->property("pageId").toString() == expectedPage.id) canvas = page;
+        verify(canvas && canvas->property("sourcePdfPage").toInt() == expectedPage.sourcePdfPage,
+               "each notebook page retains its ordered PDF source index");
+        verify(canvas && !canvas->sourcePagePng.isEmpty(), "each source page has a compressed real PDF render");
+        verify(canvas && canvas->strokes.size() == expectedPage.strokes.size(),
+               "every annotated page matches its serialized page-local ink");
+        if (canvas) {
+            for (int strokeIndex = 0; strokeIndex < expectedPage.strokes.size(); ++strokeIndex) {
+                const auto &actualStroke = canvas->strokes[strokeIndex];
+                const auto &savedStroke = expectedPage.strokes[strokeIndex];
+                verify(actualStroke.id == savedStroke.id && actualStroke.samples.size() == savedStroke.samples.size(),
+                       "each mapped page retains its original stroke identity and sample count");
+                for (int sampleIndex = 0; sampleIndex < savedStroke.samples.size(); ++sampleIndex)
+                    verify(actualStroke.samples[sampleIndex].page == savedStroke.samples[sampleIndex].page,
+                           "each mapped page retains its normalized sample coordinates");
+            }
+            QImage base;
+            verify(base.loadFromData(canvas->sourcePagePng, "PNG"), "source page render decodes on the destination");
+            verify(qAbs(qreal(base.width()) / base.height() -
+                        canvas->pageMillimeters.width() / canvas->pageMillimeters.height()) < .01,
+                   "rendered PDF base and writable page share the same aspect and normalized coordinate frame");
+            pages.append(canvas);
+        }
     }
-    verify(rotated && qAbs(rotated->pageMillimeters.width() - 279.4) < .02 &&
-           qAbs(rotated->pageMillimeters.height() - 215.9) < .02,
-           "rotated PDF page keeps its effective landscape size");
-    verify(cropped && qAbs(cropped->pageMillimeters.width() - 139.7) < .02 &&
-           qAbs(cropped->pageMillimeters.height() - 197.202) < .03,
-           "cropped PDF page keeps the crop box dimensions");
+    verify(pages.size() == expected->pages.size(), "all lecture pages are present after open");
 
-    verify(chooseFileDialog(desk, "保存笔记…", notebookPath), "the single-file PDF notebook is saved");
-    QFile portableFile(notebookPath);
-    verify(portableFile.open(QIODevice::ReadOnly), "saved notebook can be read");
-    const auto portable = Notebook::fromJson(QJsonDocument::fromJson(portableFile.readAll()).object());
-    verify(portable && portable->embeddedPdf == source && portable->pages.size() == 4,
-           "saved notebook contains the exact original PDF bytes and source mappings");
-    portableFile.close();
-    verify(QFile::remove(sourcePath), "fresh temporary original is removed");
+    Paper *editedPage = nullptr;
+    for (auto *page : pages) if (!page->strokes.isEmpty()) { editedPage = page; break; }
+    if (!editedPage) {
+        for (auto *page : pages) if (page->property("sourcePdfPage").toInt() == 2) editedPage = page;
+        verify(editedPage, "the rotated source page is available for annotation");
+        editedPage->setFocus();
+        const QRectF area = editedPage->inkArea();
+        const QPoint start(qRound(area.left() + .31 * area.width()), qRound(area.top() + .68 * area.height()));
+        const QPoint end(qRound(area.left() + .36 * area.width()), qRound(area.top() + .71 * area.height()));
+        QTest::mousePress(editedPage, Qt::LeftButton, {}, start);
+        QTest::mouseMove(editedPage, end);
+        QTest::mouseRelease(editedPage, Qt::LeftButton, {}, end);
+        app.processEvents();
+        const QPointF first = editedPage->strokes.first().samples.first().page;
+        verify(editedPage->strokes.size() == 1 && qAbs(first.x() - .31) < .01 && qAbs(first.y() - .68) < .01,
+               "reopened PDF page accepts normalized editable ink within pointer rounding tolerance");
+    } else {
+        const auto originalStrokes = editedPage->strokes;
+        const auto firstSample = originalStrokes.first().samples.first().page;
+        QAction *eraser = nullptr;
+        QAction *undo = nullptr;
+        for (auto *candidate : desk.findChildren<QAction *>()) {
+            if (candidate->text() == "整笔擦") eraser = candidate;
+            if (candidate->text() == "撤销") undo = candidate;
+        }
+        verify(eraser && undo, "the transferred notebook uses existing eraser and undo entry points");
+        eraser->trigger();
+        const auto area = editedPage->inkArea();
+        const QPoint hit(qRound(area.left() + firstSample.x() * area.width()),
+                         qRound(area.top() + firstSample.y() * area.height()));
+        QTest::mousePress(editedPage, Qt::LeftButton, {}, hit);
+        QTest::mouseRelease(editedPage, Qt::LeftButton, {}, hit);
+        app.processEvents();
+        verify(editedPage->strokes.size() + 1 == originalStrokes.size(),
+               "destination eraser removes a transferred stroke");
+        undo->trigger();
+        verify(editedPage->strokes.size() == originalStrokes.size() &&
+               editedPage->strokes.first().samples.first().page == firstSample,
+               "destination undo restores the exact normalized stroke");
+        QAction *pen = nullptr;
+        for (auto *candidate : desk.findChildren<QAction *>()) if (candidate->text() == "钢笔") pen = candidate;
+        verify(pen, "pen tool remains available for continued editing");
+        pen->trigger();
+        editedPage->setFocus();
+        const QRectF pageArea = editedPage->inkArea();
+        const QPoint start(qRound(pageArea.left() + .52 * pageArea.width()), qRound(pageArea.top() + .52 * pageArea.height()));
+        const QPoint end(qRound(pageArea.left() + .57 * pageArea.width()), qRound(pageArea.top() + .55 * pageArea.height()));
+        QTest::mousePress(editedPage, Qt::LeftButton, {}, start);
+        QTest::mouseMove(editedPage, end);
+        QTest::mouseRelease(editedPage, Qt::LeftButton, {}, end);
+        app.processEvents();
+        verify(editedPage->strokes.size() == originalStrokes.size() + 1,
+               "destination can continue writing after erase and undo");
+    }
 
-    verify(chooseFileDialog(desk, "打开笔记…", notebookPath), "notebook reopens without the original PDF");
-    app.processEvents();
-    rotated = nullptr;
-    for (auto *widget : desk.findChildren<QWidget *>())
-        if (auto *page = dynamic_cast<Paper *>(widget); page && page->property("sourcePdfPage").toInt() == 2)
-            rotated = page;
-    verify(rotated && !rotated->sourcePagePng.isEmpty() && rotated->strokes.isEmpty(),
-           "reopened page renders from embedded PDF bytes");
-
-    rotated->setFocus();
-    const QRectF area = rotated->inkArea();
-    const QPoint start(qRound(area.left() + .31 * area.width()), qRound(area.top() + .68 * area.height()));
-    const QPoint end(qRound(area.left() + .36 * area.width()), qRound(area.top() + .71 * area.height()));
-    QTest::mousePress(rotated, Qt::LeftButton, {}, start);
-    QTest::mouseMove(rotated, end);
-    QTest::mouseRelease(rotated, Qt::LeftButton, {}, end);
-    app.processEvents();
-    verify(rotated->strokes.size() == 1 && rotated->strokes.first().samples.first().page == QPointF(.31, .68),
-           "reopened PDF page accepts normalized editable ink");
     auto *save = action(desk, "保存笔记…");
     verify(save, "existing save entry point remains available");
     save->trigger();
     app.processEvents();
-    QFile editedFile(notebookPath);
+    QFile editedFile(notebookPathForTest);
     verify(editedFile.open(QIODevice::ReadOnly), "edited notebook remains readable");
-    const auto edited = Notebook::fromJson(QJsonDocument::fromJson(editedFile.readAll()).object());
-    verify(edited && edited->embeddedPdf == source && edited->pages[2].sourcePdfPage == 2 &&
-           edited->pages[2].strokes.size() == 1 && edited->pages[2].strokes.first().samples.first().page == QPointF(.31, .68),
-           "save preserves the embedded PDF and page-to-source mapping with editable normalized ink");
+    const QByteArray editedBytes = editedFile.readAll();
+    editedFile.close();
+    const auto edited = Notebook::fromJson(QJsonDocument::fromJson(editedBytes).object());
+    verify(edited && edited->embeddedPdf == source && edited->pages.size() == 4,
+           "save preserves the embedded PDF and all page-source mappings");
+    for (int i = 0; i < edited->pages.size(); ++i)
+        verify(edited->pages[i].sourcePdfPage == expected->pages[i].sourcePdfPage &&
+               edited->pages[i].strokes.size() == pages[i]->strokes.size(),
+               "save preserves each mapped page and its edited ink");
+    const QString notebookOutput = qEnvironmentVariable("INKMATE_PDF_NOTEBOOK_OUT");
+    if (!notebookOutput.isEmpty()) {
+        QDir().mkpath(QFileInfo(notebookOutput).absolutePath());
+        QSaveFile output(notebookOutput);
+        verify(output.open(QIODevice::WriteOnly) && output.write(editedBytes) == editedBytes.size() && output.commit(),
+               "Mac UI-saved notebook is copied to the requested cross-machine handoff path");
+    }
     desk.close();
     return 0;
 }
