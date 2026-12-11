@@ -205,6 +205,31 @@ int main(int argc, char **argv) {
     }
     verify(pages.size() == expected->pages.size(), "all lecture pages are present after open");
 
+    Paper *navigationPage = pages.first();
+    const QSize beforeZoomSize = navigationPage->size();
+    const QByteArray beforeZoomBase = navigationPage->sourcePagePng;
+    const QString beforeZoomPageId = navigationPage->property("pageId").toString();
+    const QPoint zoomPoint = navigationPage->rect().center();
+    const QPoint zoomGlobal = navigationPage->mapToGlobal(zoomPoint);
+    QWheelEvent pdfZoom(QPointF(zoomPoint), QPointF(zoomGlobal), {}, {0, 120}, Qt::NoButton,
+                        Qt::ControlModifier, Qt::ScrollUpdate, false);
+    QApplication::sendEvent(navigationPage, &pdfZoom);
+    app.processEvents();
+    verify(pdfZoom.isAccepted() && navigationPage->size() != beforeZoomSize,
+           "zoom navigation changes the displayed size of an embedded PDF page");
+    auto *fitPage = desk.findChild<QAction *>("fitPage");
+    verify(fitPage, "embedded PDF notebook exposes the fit-page navigation action");
+    fitPage->trigger();
+    app.processEvents();
+    verify(navigationPage->property("pageId").toString() == beforeZoomPageId &&
+           navigationPage->sourcePagePng == beforeZoomBase &&
+           navigationPage->property("sourcePdfPage").toInt() == expected->pages.first().sourcePdfPage,
+           "fit-page navigation keeps the embedded PDF background and source mapping attached");
+    if (!expected->pages.first().strokes.isEmpty())
+        verify(navigationPage->strokes.first().samples.first().page ==
+               expected->pages.first().strokes.first().samples.first().page,
+               "zoom and fit navigation preserve normalized PDF page ink");
+
     auto rejectImportWithoutReplacing = [&](const QString &path, const QString &caseName) {
         QString error;
         const bool accepted = chooseFileDialog(desk, "导入 PDF 讲义…", path, &error);
