@@ -140,7 +140,8 @@ int main(int argc, char **argv) {
         QString sourceError;
         const auto sourcePages = PdfDocument::render(source, &sourceError);
         verify(sourcePages.has_value(), "source lecture page count can be read for the acceptance flow");
-        expectedPageCount = sourcePages ? sourcePages->size() + 1 : 0;
+        expectedPageCount = sourcePages ? sourcePages->size() +
+            (qEnvironmentVariableIsSet("INKMATE_INSERTED_NOTEBOOK_OUT") ? 0 : 1) : 0;
     }
 
     Desk desk;
@@ -179,10 +180,12 @@ int main(int argc, char **argv) {
         verify(cropped && qAbs(cropped->pageMillimeters.width() - 139.7) < .02 &&
                qAbs(cropped->pageMillimeters.height() - 197.202) < .03,
                "cropped PDF page keeps the crop box dimensions");
-        auto *addBlank = action(desk, "添加下一页");
-        verify(addBlank != nullptr, "normal UI exposes blank-page insertion");
-        addBlank->trigger();
-        app.processEvents();
+        if (!qEnvironmentVariableIsSet("INKMATE_INSERTED_NOTEBOOK_OUT")) {
+            auto *addBlank = action(desk, "添加下一页");
+            verify(addBlank != nullptr, "normal UI exposes blank-page insertion");
+            addBlank->trigger();
+            app.processEvents();
+        }
         verifyFileDialog(desk, "保存笔记…", notebookPath, "the single-file PDF notebook is saved");
         notebookPathForTest = notebookPath;
         verify(QFile::remove(sourcePath), "fresh temporary original is removed");
@@ -425,6 +428,7 @@ int main(int argc, char **argv) {
         QFile sourceAfter(notebookPathForTest);
         verify(sourceAfter.open(QIODevice::ReadOnly) && sourceAfter.readAll() == sourceBytes,
                "export leaves the editable source notebook byte-for-byte unchanged");
+        sourceAfter.close();
         QString verifyError;
         const auto outputPages = PdfDocument::render(outputPdf, &verifyError);
         verify(outputPages && outputPages->size() == edited->pages.size(),
@@ -512,7 +516,8 @@ int main(int argc, char **argv) {
             const QByteArray metadata = pdfInfo.readAllStandardOutput();
             verify(metadata.count("MediaBox:") == edited->pages.size(),
                    "Poppler reports a MediaBox for every exported page");
-            if (fixture.isEmpty() && notebookInput.isEmpty())
+            if (fixture.isEmpty() && notebookInput.isEmpty() &&
+                !qEnvironmentVariableIsSet("INKMATE_INSERTED_NOTEBOOK_OUT"))
                 verify(metadata.contains("Page    1 MediaBox:      0.00     0.00   595.00   842.00") &&
                        metadata.contains("Page    2 MediaBox:      0.00     0.00   842.00   595.00") &&
                        metadata.contains("Page    3 MediaBox:      0.00     0.00   792.00   612.00") &&
@@ -556,6 +561,188 @@ int main(int argc, char **argv) {
             QFile exportedAfterSave(exportPath);
             verify(exportedAfterSave.open(QIODevice::ReadOnly) && exportedAfterSave.readAll() == outputPdf,
                    "saving post-export ink leaves the already-exported PDF bytes unchanged");
+            exportedAfterSave.close();
+        }
+    }
+
+    auto drawMark = [&](Paper *canvas, QPointF normalized) {
+        const auto area = canvas->inkArea();
+        const QPoint start(qRound(area.left() + normalized.x() * area.width()),
+                           qRound(area.top() + normalized.y() * area.height()));
+        const QPoint end(start.x() + 8, start.y() + 6);
+        QTest::mousePress(canvas, Qt::LeftButton, {}, start);
+        QTest::mouseMove(canvas, end);
+        QTest::mouseRelease(canvas, Qt::LeftButton, {}, end);
+        app.processEvents();
+    };
+    auto drawUiStroke = [&](Paper *canvas, const QList<QPointF> &normalizedPath) {
+        const auto area = canvas->inkArea();
+        auto point = [&](QPointF normalized) {
+            return QPoint(qRound(area.left() + normalized.x() * area.width()),
+                          qRound(area.top() + normalized.y() * area.height()));
+        };
+        const QPoint start = point(normalizedPath.first());
+        QTest::mousePress(canvas, Qt::LeftButton, {}, start);
+        for (qsizetype i = 1; i < normalizedPath.size(); ++i)
+            QTest::mouseMove(canvas, point(normalizedPath[i]));
+        QTest::mouseRelease(canvas, Qt::LeftButton, {}, point(normalizedPath.last()));
+        app.processEvents();
+    };
+    auto drawDerivation = [&](Paper *canvas, bool secondFormula) {
+        if (!secondFormula) {
+            drawUiStroke(canvas, {{.15,.39},{.20,.49}});
+            drawUiStroke(canvas, {{.15,.49},{.20,.39}});
+            drawUiStroke(canvas, {{.26,.44},{.31,.44}});
+            drawUiStroke(canvas, {{.285,.41},{.285,.47}});
+            drawUiStroke(canvas, {{.37,.39},{.37,.49}});
+            drawUiStroke(canvas, {{.43,.42},{.48,.42}});
+            drawUiStroke(canvas, {{.43,.46},{.48,.46}});
+            drawUiStroke(canvas, {{.53,.39},{.59,.39}});
+            drawUiStroke(canvas, {{.59,.39},{.53,.44}});
+            drawUiStroke(canvas, {{.53,.44},{.59,.44}});
+        } else {
+            drawUiStroke(canvas, {{.15,.69},{.18,.73}});
+            drawUiStroke(canvas, {{.21,.69},{.18,.73}});
+            drawUiStroke(canvas, {{.18,.73},{.18,.79}});
+            drawUiStroke(canvas, {{.26,.74},{.31,.74}});
+            drawUiStroke(canvas, {{.37,.69},{.37,.79}});
+            drawUiStroke(canvas, {{.43,.72},{.48,.72}});
+            drawUiStroke(canvas, {{.43,.76},{.48,.76}});
+            drawUiStroke(canvas, {{.53,.69},{.59,.69}});
+            drawUiStroke(canvas, {{.53,.69},{.59,.74}});
+            drawUiStroke(canvas, {{.53,.74},{.59,.74}});
+        }
+    };
+    if (notebookInput.isEmpty() && fixture.isEmpty() &&
+        qEnvironmentVariableIsSet("INKMATE_INSERTED_NOTEBOOK_OUT")) {
+        Paper *thirdLecturePage = nullptr;
+        Paper *fourthLecturePage = nullptr;
+        for (auto *widget : desk.findChildren<QWidget *>())
+            if (auto *canvas = dynamic_cast<Paper *>(widget)) {
+                if (canvas->property("sourcePdfPage").toInt() == 2) thirdLecturePage = canvas;
+                if (canvas->property("sourcePdfPage").toInt() == 3) fourthLecturePage = canvas;
+            }
+        verify(thirdLecturePage && fourthLecturePage,
+               "the mixed-orientation lecture pages on either side of the insertion are available");
+        if (thirdLecturePage && fourthLecturePage) {
+            drawMark(thirdLecturePage, {.23, .36});
+            drawMark(fourthLecturePage, {.71, .64});
+            drawMark(thirdLecturePage, {.15, .18});
+            const auto originalThirdId = thirdLecturePage->property("pageId").toString();
+            const auto originalFourthId = fourthLecturePage->property("pageId").toString();
+            const auto thirdStrokes = thirdLecturePage->strokes;
+            const auto fourthStrokes = fourthLecturePage->strokes;
+            verify(!thirdStrokes.isEmpty() && !fourthStrokes.isEmpty(),
+                   "UI marks are present on both source pages before insertion");
+            QList<QString> pageIdsBeforeInsertion;
+            for (auto *widget : desk.findChildren<QWidget *>())
+                if (auto *canvas = dynamic_cast<Paper *>(widget))
+                    pageIdsBeforeInsertion.append(canvas->property("pageId").toString());
+
+            QAction *insertPage = action(desk, "在当前页后插入空白页");
+            verify(insertPage, "the notebook menu exposes insertion after the current page");
+            if (insertPage) {
+                insertPage->trigger();
+                app.processEvents();
+                insertPage->trigger();
+                app.processEvents();
+                QList<Paper *> insertedCanvases;
+                for (auto *widget : desk.findChildren<QWidget *>())
+                    if (auto *canvas = dynamic_cast<Paper *>(widget);
+                        canvas && canvas->objectName() == "notebookPage" &&
+                        canvas->property("sourcePdfPage").toInt() == -1 &&
+                        !pageIdsBeforeInsertion.contains(canvas->property("pageId").toString()))
+                        insertedCanvases.append(canvas);
+                std::sort(insertedCanvases.begin(), insertedCanvases.end(), [&](Paper *left, Paper *right) {
+                    return left->mapTo(&desk, QPoint(0, 0)).y() < right->mapTo(&desk, QPoint(0, 0)).y();
+                });
+                verify(insertedCanvases.size() == 2,
+                       "exactly two inserted blank lecture pages are available for writing");
+                QList<QString> insertedPageIds;
+                QList<QList<Stroke>> derivations;
+                if (insertedCanvases.size() == 2) {
+                    for (int i = 0; i < insertedCanvases.size(); ++i) {
+                        auto *canvas = insertedCanvases[i];
+                        verify(canvas->strokes.isEmpty(), "each newly inserted page begins blank");
+                        insertedPageIds.append(canvas->property("pageId").toString());
+                        drawDerivation(canvas, i == 1);
+                        derivations.append(canvas->strokes);
+                        verify(canvas->strokes.size() == 10,
+                               "a handwritten derivation is written on each inserted page through the UI");
+                    }
+                }
+                auto *saveAfterInsert = action(desk, "保存笔记…");
+                verify(saveAfterInsert, "inserted lecture pages can use the normal save action");
+                if (saveAfterInsert) saveAfterInsert->trigger();
+                app.processEvents();
+
+                verifyFileDialog(desk, "打开笔记…", notebookPathForTest,
+                                 "the inserted lecture pages reopen through the normal notebook action");
+                app.processEvents();
+                QFile insertedFile(notebookPathForTest);
+                verify(insertedFile.open(QIODevice::ReadOnly), "inserted notebook can be read after reopen");
+                const QByteArray insertedBytes = insertedFile.readAll();
+                insertedFile.close();
+                const auto inserted = Notebook::fromJson(QJsonDocument::fromJson(insertedBytes).object());
+                verify(inserted && inserted->pages.size() == 6,
+                       "two inserted blank pages persist in the lecture notebook");
+                if (inserted && inserted->pages.size() == 6) {
+                    const QList<int> expectedSources = {0, 1, 2, -1, -1, 3};
+                    for (int i = 0; i < expectedSources.size(); ++i)
+                        verify(inserted->pages[i].sourcePdfPage == expectedSources[i],
+                               "reopened page order is lecture 3, two blank pages, then lecture 4");
+                    const auto &insertedThird = inserted->pages[2];
+                    int firstInsertedIndex = -1;
+                    int secondInsertedIndex = -1;
+                    for (int i = 0; i < inserted->pages.size(); ++i) {
+                        if (inserted->pages[i].id == insertedPageIds.value(0)) firstInsertedIndex = i;
+                        if (inserted->pages[i].id == insertedPageIds.value(1)) secondInsertedIndex = i;
+                    }
+                    verify(firstInsertedIndex == 3 && secondInsertedIndex == 4 &&
+                           secondInsertedIndex == firstInsertedIndex + 1,
+                           "the two inserted page IDs are adjacent immediately after the third lecture page");
+                    verify(insertedThird.id == originalThirdId && inserted->pages[5].id == originalFourthId,
+                           "the original lecture page identities remain attached to their PDF pages");
+                    verify(insertedThird.strokes.size() == thirdStrokes.size() &&
+                           inserted->pages[5].strokes.size() == fourthStrokes.size(),
+                           "both original lecture pages retain their annotations after save and reopen");
+                    for (int i = 0; i < thirdStrokes.size(); ++i)
+                        verify(insertedThird.strokes[i].id == thirdStrokes[i].id &&
+                               insertedThird.strokes[i].samples.first().page == thirdStrokes[i].samples.first().page,
+                               "third-page annotation identities and alignment survive insertion");
+                    for (int i = 0; i < fourthStrokes.size(); ++i)
+                        verify(inserted->pages[5].strokes[i].id == fourthStrokes[i].id &&
+                               inserted->pages[5].strokes[i].samples.first().page == fourthStrokes[i].samples.first().page,
+                               "fourth-page annotation identities and alignment survive insertion");
+                    for (const int insertedIndex : {firstInsertedIndex, secondInsertedIndex})
+                        if (insertedIndex >= 0)
+                            verify(inserted->pages[insertedIndex].millimeters == insertedThird.millimeters,
+                                   "each inserted page ID retains the preceding lecture page size and orientation");
+                    if (insertedCanvases.size() == 2 && derivations.size() == 2) {
+                        for (int i = 0; i < 2; ++i) {
+                            const auto &page = inserted->pages[i + 3];
+                            verify(page.id == insertedPageIds[i] && page.strokes.size() == derivations[i].size(),
+                                   "each inserted page identity and derivation persist after reopen");
+                            for (int stroke = 0; stroke < derivations[i].size() && stroke < page.strokes.size(); ++stroke) {
+                                const auto &actual = page.strokes[stroke];
+                                const auto &written = derivations[i][stroke];
+                                verify(actual.id == written.id && actual.samples.size() == written.samples.size(),
+                                       "inserted derivation stroke IDs and sample counts persist after reopen");
+                                for (int sample = 0; sample < written.samples.size() && sample < actual.samples.size(); ++sample)
+                                    verify(actual.samples[sample].page == written.samples[sample].page,
+                                           "every inserted derivation sample retains its normalized coordinate after reopen");
+                            }
+                        }
+                    }
+                    const QString insertedOutput = qEnvironmentVariable("INKMATE_INSERTED_NOTEBOOK_OUT");
+                    if (!insertedOutput.isEmpty()) {
+                        QDir().mkpath(QFileInfo(insertedOutput).absolutePath());
+                        QSaveFile output(insertedOutput);
+                        verify(output.open(QIODevice::WriteOnly) && output.write(insertedBytes) == insertedBytes.size() && output.commit(),
+                               "the exact six-page saved notebook is copied to the requested handoff path");
+                    }
+                }
+            }
         }
     }
     const QString notebookOutput = qEnvironmentVariable("INKMATE_PDF_NOTEBOOK_OUT");
