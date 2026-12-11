@@ -201,9 +201,16 @@ jobs:
               cat /home/learner/evidence.json
               jq -e '.ok and .activeStrokeObserved and (.transcription | type == "string" and length > 0)' /home/learner/evidence.json
               jq --arg os 'Ubuntu ${{ matrix.ubuntu }}' --arg architecture '${{ matrix.arch }}' '. + {os: $os, architecture: $architecture}' /home/learner/evidence.json > /out/offline-ocr-evidence.json
+              classroom_status=0
               runuser -u learner -- env -i HOME=/home/learner XDG_CACHE_HOME=/home/learner/empty-cache PATH=/usr/bin:/bin QT_QPA_PLATFORM=xcb INKMATE_REQUIRE_BUNDLED_OCR=1 \
-                xvfb-run -a sh -c 'exec /usr/bin/inkmate --verify-classroom-notebook > "$HOME/classroom-notebook-evidence.json"'
-              cat /home/learner/classroom-notebook-evidence.json
+                xvfb-run -a sh -c 'exec /usr/bin/inkmate --verify-classroom-notebook > "$HOME/classroom-notebook-evidence.json"' || classroom_status=$?
+              if [ -f /home/learner/classroom-notebook-evidence.json ]; then
+                cp /home/learner/classroom-notebook-evidence.json /out/classroom-notebook-evidence.json
+                cat /out/classroom-notebook-evidence.json
+              else
+                printf '{"ok":false,"mode":"installed-app-independent-notebook","message":"verifier produced no evidence JSON","verifierExitCode":%s}\n' "$classroom_status" | tee /out/classroom-notebook-evidence.json
+              fi
+              if [ "$classroom_status" -ne 0 ]; then exit "$classroom_status"; fi
               jq -e --arg version "$EXPECTED_VERSION" --arg commit "${EXPECTED_COMMIT:0:12}" '.ok and .version == $version and .commit == $commit and .mode == "installed-app-independent-notebook" and .ocrRuntime == "bundled" and .pages == 2 and .paperSettingsRestored and .inkRestored and .reopened and .ocrStatus == "current" and (.ocrText | type == "string" and length > 0) and .ocrRevision == .canvasRevision' /home/learner/classroom-notebook-evidence.json
               if [ "$GITHUB_REF_TYPE" = tag ]; then test "$(jq -r '.version' /home/learner/classroom-notebook-evidence.json)" = "${GITHUB_REF_NAME#v}"; fi
               jq --arg os 'Ubuntu ${{ matrix.ubuntu }}' --arg architecture '${{ matrix.arch }}' '. + {os: $os, architecture: $architecture}' /home/learner/classroom-notebook-evidence.json > /out/classroom-notebook-evidence.json
