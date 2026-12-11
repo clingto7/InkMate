@@ -10,9 +10,11 @@
 #include <QScrollArea>
 #include <QUuid>
 #include <QStandardPaths>
+#include <QSettings>
 #include "buildmetadata.h"
 #include "viewtransform.h"
 #include "privatepython.h"
+#include "classroomverification.h"
 
 #include <cstdio>
 #include <cmath>
@@ -812,6 +814,10 @@ static int verifyOfflineOcr(QApplication &app, Desk &desk) {
 
 int main(int argc,char **argv) {
     const bool verify=argc>=2 && QByteArray(argv[1])=="--verify-offline-ocr";
+    const bool classroomNotebook=argc>=2 && QByteArray(argv[1])=="--verify-classroom-notebook";
+    const bool verifyLecture=argc>=2 && QByteArray(argv[1])=="--verify-classroom-lecture";
+    if(verify || classroomNotebook || verifyLecture)
+        QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     if (argc >= 2 && QByteArray(argv[1]) == "--build-info") {
         const auto metadata = BuildMetadata::current();
         std::printf("%s\n", metadata.displayText().c_str());
@@ -824,8 +830,17 @@ int main(int argc,char **argv) {
     QApplication app(argc,argv);
     app.setOrganizationName("InkMate");
     app.setApplicationName("墨伴");
+    if(verifyLecture && argc>=4) {
+        const QString verificationScratch=QFileInfo(QString::fromLocal8Bit(argv[3])).absoluteFilePath();
+        const QString settingsDirectory=QDir(verificationScratch).filePath("settings");
+        QDir().mkpath(settingsDirectory);
+        qputenv("INKMATE_RECOVERY_DIR",QDir(verificationScratch).filePath("recovery").toLocal8Bit());
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,settingsDirectory);
+    }
     Desk desk; desk.show();
     if(verify) { app.processEvents(); return verifyOfflineOcr(app,desk); }
+    if(verifyLecture) { app.processEvents(); return verifyClassroomLecture(app,desk,app.arguments()); }
     if (argc >= 2 && QByteArray(argv[1]) == "--smoke-ui") {
         app.processEvents();
         return 0;
