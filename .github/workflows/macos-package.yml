@@ -53,7 +53,7 @@ jobs:
           PYTHONPATH="$runtime/site-packages" "$python" -c 'import pypdfium2; from pypdfium2 import raw; assert raw.FPDF_InitLibrary'
           HOME="$runtime/home" PYTHONPATH="$runtime/site-packages" "$python" -c 'from rapidocr import RapidOCR; RapidOCR()'
           test -d "$runtime/site-packages/rapidocr/models"
-          test -n "$(find "$runtime/site-packages/rapidocr/models" -type f -size +0c -print -quit)"
+          test -n "$(find "$runtime/site-packages/rapidocr/models" -type f -name '*.onnx' -size +0c -print -quit)"
           cat > "$runtime/verify-runtime.txt" <<EOF
           python=3.11.14
           rapidocr=3.10.1
@@ -64,11 +64,19 @@ jobs:
         shell: bash
         run: |
           hdiutil create -volname InkMate -srcfolder staging -ov -format UDZO "inkmate-macos-arm64-${INKMATE_BUILD_VERSION}.dmg"
+          mkdir -p "$RUNNER_TEMP/inkmate-dmg" "$RUNNER_TEMP/Applications" "$RUNNER_TEMP/clean-home"
           hdiutil attach "inkmate-macos-arm64-${INKMATE_BUILD_VERSION}.dmg" -nobrowse -mountpoint "$RUNNER_TEMP/inkmate-dmg"
-          trap 'hdiutil detach "$RUNNER_TEMP/inkmate-dmg" -quiet || true' EXIT
-          app="$RUNNER_TEMP/inkmate-dmg/InkMatePrototype.app/Contents/MacOS/InkMatePrototype"
-          mkdir -p "$RUNNER_TEMP/clean-home"
-          env -i HOME="$RUNNER_TEMP/clean-home" PATH=/usr/bin:/bin sandbox-exec -p '(version 1) (deny network-outbound (remote ip)) (deny network-inbound (local ip)) (allow default)' "$app" --verify-offline-ocr > "$RUNNER_TEMP/offline-ocr-evidence.json"
+          ditto "$RUNNER_TEMP/inkmate-dmg/InkMatePrototype.app" "$RUNNER_TEMP/Applications/InkMatePrototype.app"
+          hdiutil detach "$RUNNER_TEMP/inkmate-dmg" -quiet
+          app="$RUNNER_TEMP/Applications/InkMatePrototype.app/Contents/MacOS/InkMatePrototype"
+          chmod -R a-w "$RUNNER_TEMP/Applications/InkMatePrototype.app"
+          /usr/bin/curl --noproxy '*' -k --connect-timeout 5 --max-time 10 -sS -o /dev/null https://1.1.1.1
+          profile='(version 1) (allow default) (deny network-outbound (remote ip)) (deny network-inbound (local ip))'
+          if sandbox-exec -p "$profile" /usr/bin/curl --noproxy '*' -k --connect-timeout 3 --max-time 5 -sS -o /dev/null https://1.1.1.1; then
+            echo 'sandbox unexpectedly reached public IP 1.1.1.1' >&2
+            exit 1
+          fi
+          env -i HOME="$RUNNER_TEMP/clean-home" PATH=/usr/bin:/bin sandbox-exec -p "$profile" /usr/bin/env -i HOME="$RUNNER_TEMP/clean-home" PATH=/usr/bin:/bin "$app" --verify-offline-ocr > "$RUNNER_TEMP/offline-ocr-evidence.json"
           cat "$RUNNER_TEMP/offline-ocr-evidence.json"
           jq -e '.ok == true and (.transcription | type == "string" and length > 0)' "$RUNNER_TEMP/offline-ocr-evidence.json"
       - uses: actions/upload-artifact@v4
