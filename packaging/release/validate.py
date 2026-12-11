@@ -52,8 +52,8 @@ def validate_classroom_evidence(root: pathlib.Path, tag: str, commit: str,
             raise ValueError(f"{target}: classroom-notebook OCR text is empty")
         if record.get("ocrRevision") != record.get("canvasRevision"):
             raise ValueError(f"{target}: classroom-notebook OCR revision differs from canvas")
-        if (isinstance(record.get("ocrRevision"), bool) or not isinstance(record.get("ocrRevision"), int)
-                or record["ocrRevision"] <= 0):
+        if any(isinstance(record.get(key), bool) or not isinstance(record.get(key), int) or record[key] <= 0
+               for key in ("ocrRevision", "canvasRevision")):
             raise ValueError(f"{target}: classroom-notebook OCR and canvas revisions must be positive integers")
         platform_os, platform_arch = PLATFORMS[target]
         if not isinstance(record.get(platform_os), str) or not record[platform_os].strip():
