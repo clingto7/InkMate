@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 project(InkMatePrototype VERSION 0.1.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
-find_package(Qt6 REQUIRED COMPONENTS Widgets Network)
+find_package(Qt6 REQUIRED COMPONENTS Widgets Network PrintSupport)
 include(CTest)
 execute_process(
     COMMAND git rev-parse HEAD
@@ -37,10 +37,10 @@ target_compile_definitions(InkMateBuildMetadata PRIVATE
     INKMATE_BUILD_CHANNEL="${INKMATE_BUILD_CHANNEL}"
 )
 
-set(INKMATE_DESK_SOURCES paper.cpp brush.cpp paperdialog.cpp livecontext.cpp privatepython.cpp pdfdocument.cpp recovery.cpp viewtransform.cpp)
+set(INKMATE_DESK_SOURCES paper.cpp brush.cpp paperdialog.cpp livecontext.cpp privatepython.cpp pdfdocument.cpp pdfexport.cpp recovery.cpp viewtransform.cpp)
 
 add_executable(InkMatePrototype MACOSX_BUNDLE WIN32 main.cpp ${INKMATE_DESK_SOURCES})
-target_link_libraries(InkMatePrototype PRIVATE Qt6::Widgets Qt6::Network)
+target_link_libraries(InkMatePrototype PRIVATE Qt6::Widgets Qt6::Network Qt6::PrintSupport)
 target_link_libraries(InkMatePrototype PRIVATE InkMateBuildMetadata)
 set_target_properties(InkMatePrototype PROPERTIES
     MACOSX_BUNDLE_BUNDLE_NAME "墨伴"
@@ -62,7 +62,7 @@ qt_add_resources(InkMatePrototype pdf_worker PREFIX "/inkmate" FILES pdf_worker.
 if(BUILD_TESTING)
     find_package(Qt6 REQUIRED COMPONENTS Test)
     add_executable(InkMateRegression tests/regression.cpp ${INKMATE_DESK_SOURCES})
-    target_link_libraries(InkMateRegression PRIVATE Qt6::Widgets Qt6::Network Qt6::Test InkMateBuildMetadata)
+    target_link_libraries(InkMateRegression PRIVATE Qt6::Widgets Qt6::Network Qt6::PrintSupport Qt6::Test InkMateBuildMetadata)
     target_compile_definitions(InkMateRegression PRIVATE OCR_PYTHON="${INKMATE_OCR_PYTHON}")
     target_compile_definitions(InkMateRegression PRIVATE INKMATE_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
     qt_add_resources(InkMateRegression ocr_worker PREFIX "/inkmate" FILES ocr.py)
@@ -84,23 +84,23 @@ if(BUILD_TESTING)
     add_test(NAME build-metadata COMMAND InkMateBuildMetadataTest)
 
     add_executable(InkMateShortcutsRegression tests/shortcuts.cpp ${INKMATE_DESK_SOURCES})
-    target_link_libraries(InkMateShortcutsRegression PRIVATE Qt6::Widgets Qt6::Network Qt6::Test InkMateBuildMetadata)
+    target_link_libraries(InkMateShortcutsRegression PRIVATE Qt6::Widgets Qt6::Network Qt6::PrintSupport Qt6::Test InkMateBuildMetadata)
     target_compile_definitions(InkMateShortcutsRegression PRIVATE OCR_PYTHON="${INKMATE_OCR_PYTHON}")
     qt_add_resources(InkMateShortcutsRegression ocr_worker PREFIX "/inkmate" FILES ocr.py)
     qt_add_resources(InkMateShortcutsRegression pdf_worker PREFIX "/inkmate" FILES pdf_worker.py)
     add_test(NAME desktop-shortcuts-regression COMMAND InkMateShortcutsRegression)
     set_tests_properties(desktop-shortcuts-regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
-    add_executable(InkMatePdfRegression tests/pdfdocument.cpp paper.cpp brush.cpp pdfdocument.cpp privatepython.cpp)
+    add_executable(InkMatePdfRegression tests/pdfdocument.cpp paper.cpp brush.cpp pdfdocument.cpp pdfexport.cpp privatepython.cpp)
     set_target_properties(InkMatePdfRegression PROPERTIES AUTOMOC ON)
-    target_link_libraries(InkMatePdfRegression PRIVATE Qt6::Widgets Qt6::Test)
+    target_link_libraries(InkMatePdfRegression PRIVATE Qt6::Widgets Qt6::PrintSupport Qt6::Test)
     target_compile_definitions(InkMatePdfRegression PRIVATE OCR_PYTHON="${INKMATE_OCR_PYTHON}")
     qt_add_resources(InkMatePdfRegression pdf_worker PREFIX "/inkmate" FILES pdf_worker.py)
     add_test(NAME desktop-pdf-regression COMMAND InkMatePdfRegression)
     set_tests_properties(desktop-pdf-regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
     add_executable(InkMatePdfUiRegression tests/pdf_import_ui.cpp ${INKMATE_DESK_SOURCES})
-    target_link_libraries(InkMatePdfUiRegression PRIVATE Qt6::Widgets Qt6::Network Qt6::Test InkMateBuildMetadata)
+    target_link_libraries(InkMatePdfUiRegression PRIVATE Qt6::Widgets Qt6::Network Qt6::PrintSupport Qt6::Test InkMateBuildMetadata)
     target_compile_definitions(InkMatePdfUiRegression PRIVATE OCR_PYTHON="${INKMATE_OCR_PYTHON}")
     qt_add_resources(InkMatePdfUiRegression ocr_worker PREFIX "/inkmate" FILES ocr.py)
     qt_add_resources(InkMatePdfUiRegression pdf_worker PREFIX "/inkmate" FILES pdf_worker.py)
@@ -108,7 +108,7 @@ if(BUILD_TESTING)
     set_tests_properties(desktop-pdf-ui-regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
 
     add_executable(InkMateRecoveryProcessTest tests/recovery_process.cpp ${INKMATE_DESK_SOURCES})
-    target_link_libraries(InkMateRecoveryProcessTest PRIVATE Qt6::Widgets Qt6::Network Qt6::Test InkMateBuildMetadata)
+    target_link_libraries(InkMateRecoveryProcessTest PRIVATE Qt6::Widgets Qt6::Network Qt6::PrintSupport Qt6::Test InkMateBuildMetadata)
     target_compile_definitions(InkMateRecoveryProcessTest PRIVATE OCR_PYTHON="${INKMATE_OCR_PYTHON}")
     qt_add_resources(InkMateRecoveryProcessTest ocr_worker PREFIX "/inkmate" FILES ocr.py)
     add_test(NAME desktop-recovery-process COMMAND InkMateRecoveryProcessTest)

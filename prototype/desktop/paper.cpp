@@ -129,6 +129,9 @@ QRectF Paper::visualBoundsFor(const Stroke &s) const {
     return pathFor(s).boundingRect().adjusted(-maxWidth/2-1,-maxWidth/2-1,maxWidth/2+1,maxWidth/2+1);
 }
 void Paper::paintStroke(QPainter &p, const Stroke &s) const {
+    paintStrokeInArea(p, s, inkArea(), 1.0);
+}
+void Paper::paintStrokeInArea(QPainter &p, const Stroke &s, const QRectF &area, qreal widthScale) const {
     const qreal opacity=s.tool==Tool::Marker?.43:1.0;
     QColor color=s.brush.color;
     color.setAlphaF(color.alphaF()*opacity);
@@ -136,16 +139,16 @@ void Paper::paintStroke(QPainter &p, const Stroke &s) const {
     outline.setFillRule(Qt::WindingFill);
     QList<QPointF> centers; QList<qreal> radii;
     for(const auto &sample:s.samples) {
-        centers.append(toWidget(sample.page));
+        centers.append({area.left()+sample.page.x()*area.width(), area.top()+sample.page.y()*area.height()});
         const qreal pressure=qBound<qreal>(0,sample.pressure.value_or(.45),1);
-        radii.append(s.brush.width*(s.brush.pressureSensitive?.35+1.3*pressure:1.0)/2);
+        radii.append(s.brush.width*widthScale*(s.brush.pressureSensitive?.35+1.3*pressure:1.0)/2);
     }
     if(centers.size()==1) {
         outline.addEllipse(centers.first(),radii.first(),radii.first());
     } else if(!s.brush.pressureSensitive) {
         QPainterPath centerline(centers.first());
         for(qsizetype i=1;i<centers.size();++i) centerline.lineTo(centers[i]);
-        QPainterPathStroker stroker; stroker.setWidth(s.brush.width);
+        QPainterPathStroker stroker; stroker.setWidth(s.brush.width*widthScale);
         stroker.setCapStyle(Qt::RoundCap); stroker.setJoinStyle(Qt::RoundJoin);
         outline=stroker.createStroke(centerline);
     } else {
@@ -172,6 +175,41 @@ void Paper::paintStroke(QPainter &p, const Stroke &s) const {
         for(qsizetype i=0;i<centers.size();++i) outline.addEllipse(centers[i],radii[i],radii[i]);
     }
     p.fillPath(outline,color);
+}
+void Paper::paintForExport(QPainter &p, const QRectF &target) const {
+    if (target.isEmpty() || pageMillimeters.width() <= 0 || pageMillimeters.height() <= 0) return;
+    p.save();
+    p.setClipRect(target);
+    p.fillRect(target, QColor("#fffdf8"));
+    if (!sourcePagePng.isEmpty()) {
+        QImage background;
+        if (background.loadFromData(sourcePagePng, "PNG")) {
+            p.setRenderHint(QPainter::SmoothPixmapTransform);
+            p.drawImage(target, background);
+        }
+    } else if (paperStyle == "grid") {
+        const qreal stepX = gridSpacing * target.width() / pageMillimeters.width();
+        const qreal stepY = gridSpacing * target.height() / pageMillimeters.height();
+        p.setPen(QPen(QColor("#e4e6dc"), qMax<qreal>(.2, target.width()/pageMillimeters.width()*.264583)));
+        if (stepX > 0 && stepY > 0) {
+            for (qreal y = target.top()+stepY; y < target.bottom(); y += stepY)
+                p.drawLine(QPointF(target.left(), y), QPointF(target.right(), y));
+            for (qreal x = target.left()+stepX; x < target.right(); x += stepX)
+                p.drawLine(QPointF(x, target.top()), QPointF(x, target.bottom()));
+        }
+    } else if (paperStyle == "ruled") {
+        const qreal spacing = ruledSpacing * target.height() / pageMillimeters.height();
+        const qreal length = ruledLength * target.width() / pageMillimeters.width();
+        const qreal lineWidth = ruledWidth * target.width() / pageMillimeters.width();
+        p.setPen(QPen(QColor("#e4e6dc"), qMax<qreal>(.2, lineWidth)));
+        if (spacing > 0 && length > 0)
+            for (qreal y = target.top()+spacing; y < target.bottom(); y += spacing)
+                p.drawLine(QPointF(target.left(), y), QPointF(qMin(target.right(), target.left()+length), y));
+    }
+    p.setRenderHint(QPainter::Antialiasing);
+    const qreal widthScale = target.width()/pageMillimeters.width() * (25.4/96.0);
+    for (const auto &stroke : strokes) paintStrokeInArea(p, stroke, target, widthScale);
+    p.restore();
 }
 QRectF Paper::selectionBounds() const {
     QRectF result;

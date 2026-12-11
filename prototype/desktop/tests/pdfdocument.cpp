@@ -1,9 +1,11 @@
 #include "../pdfdocument.h"
 #include "../paper.h"
+#include "../pdfexport.h"
 
-#include <QCoreApplication>
+#include <QApplication>
 #include <QCryptographicHash>
 #include <QFile>
+#include <QTemporaryDir>
 #include <QtTest>
 
 static QByteArray mixedPdf() {
@@ -122,10 +124,59 @@ private slots:
         tampered.insert("sourcePdfSha256", QString(64, '0'));
         QVERIFY(!Notebook::fromJson(tampered));
     }
+
+    void exportsCurrentNotebookOrderWithMixedGeometryAndVisibleInk() {
+        Notebook notebook = Notebook::create();
+        notebook.embeddedPdf = mixedPdf();
+        notebook.pages.clear();
+        const QList<QSizeF> sizes = {{210, 297}, {297, 210}, {215.9, 279.4}};
+        for (int i = 0; i < sizes.size(); ++i) {
+            NotebookPage page;
+            page.id = QString("export-%1").arg(i);
+            page.millimeters = sizes[i];
+            page.sourcePdfPage = i == 0 ? 0 : (i == 2 ? 2 : -1);
+            if (i == 1) { // inserted blank page follows the preceding lecture page geometry
+                page.sourcePdfPage = -1;
+                page.paper = "grid";
+            }
+            if (i == 2) {
+                BrushAppearance brush; brush.color = QColor("#d02040"); brush.width = 16; brush.pressureSensitive = true;
+                page.strokes.append({1, Tool::Pen, {{{.2,.5},1,.1,{},{}},{{.8,.5},2,.95,{},{}}}, brush});
+            }
+            notebook.pages.append(page);
+        }
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        const QString output = directory.filePath("annotated.pdf");
+        QString error;
+        QVERIFY2(PdfExport::write(notebook, output, &error), qPrintable(error));
+        QFile pdfFile(output);
+        QVERIFY(pdfFile.open(QIODevice::ReadOnly));
+        const QByteArray outputPdf = pdfFile.readAll();
+        QVERIFY(outputPdf.startsWith("%PDF-"));
+        QString parseError;
+        const auto outputPages = PdfDocument::render(outputPdf, &parseError);
+        QVERIFY2(outputPages && outputPages->size() == 3, qPrintable(parseError));
+        for (int i = 0; i < sizes.size(); ++i) {
+            QVERIFY(qAbs(outputPages->at(i).sizeMillimeters.width()-sizes[i].width()) < .15);
+            QVERIFY(qAbs(outputPages->at(i).sizeMillimeters.height()-sizes[i].height()) < .15);
+        }
+        QCOMPARE(notebook.embeddedPdf, mixedPdf()); // export does not mutate the source model
+        QImage rendered;
+        QVERIFY(rendered.loadFromData(outputPages->at(2).png, "PNG"));
+        QVERIFY(!rendered.isNull());
+        bool redInk = false;
+        for (int y = qRound(rendered.height()*.4); y < qRound(rendered.height()*.6) && !redInk; ++y)
+            for (int x = qRound(rendered.width()*.15); x < qRound(rendered.width()*.85); ++x) {
+                const QColor c = rendered.pixelColor(x, y);
+                if (c.red() > c.green() * 1.4 && c.red() > c.blue() * 1.2) { redInk = true; break; }
+            }
+        QVERIFY(redInk);
+    }
 };
 
 int main(int argc, char **argv) {
-    QCoreApplication app(argc, argv);
+    QApplication app(argc, argv);
     PdfDocumentRegression test;
     return QTest::qExec(&test, argc, argv);
 }
