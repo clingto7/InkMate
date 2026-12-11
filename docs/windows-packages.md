@@ -23,20 +23,13 @@ files and duplicated root-level DLLs are excluded from the runtime payload.
 The archive includes an offline installer documented in
 [packaging/windows/README.md](../packaging/windows/README.md). It copies the
 application under `%LOCALAPPDATA%\\Programs\\InkMate` and adds a Start Menu
-shortcut, without network access or administrator rights. Validation downloads
-the finished artifact in a separate native Windows job, runs this installer,
-then installs outbound firewall blocks for the installed app and its private
-Python before first launch.
+shortcut. Validation downloads the finished archive on a separate native runner, blocks network access for the installer, app and private Python, installs under a fresh profile, then opens the installed app using the native Windows platform plugin.
 
-Issue #4 owns app runtime discovery and the installed-app `--verify-offline-ocr`
-entry, which must draw through the application and confirm updated local IPC
-transcription. The validation job fails explicitly while that verifier is
-absent; the build job still uploads the artifact for inspection. When present, it must emit a JSON object on stdout with a nonempty
-`transcription` value.
+## Verified packages
 
-## Evidence status
+Both installed applications reported version `0.1.0-preview.7` and commit `7cb02647bfbd`. In each native window, mouse input created a sample on a blank notebook. The local subscriber received `y = ×` during stroke 6 with matching OCR and canvas revision 20.
 
-A CI artifact is not a supported target until its corresponding native install
-and offline OCR validation job passes. Record OS version, architecture,
-installation, application launch and nonempty OCR result separately for x64 and
-ARM64. This branch cannot claim acceptance before #4 supplies the verifier.
+| Architecture | Tested system | Installation and first launch |
+| --- | --- | --- |
+| x64 | Windows Server 2022 Datacenter 10.0.20348.0 | [Verified offline](https://github.com/clingto7/InkMate/actions/runs/48764069002/job/149914401402) |
+| ARM64 | Windows 11 Enterprise 10.0.26200.0 | [Verified offline](https://github.com/clingto7/InkMate/actions/runs/48764069002/job/149914401233) |
