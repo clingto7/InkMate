@@ -227,6 +227,16 @@ int main(int argc, char **argv) {
            "desktop save and reopen restores each stroke's independent brush appearance");
     verify(paper->paperStyle=="grid" && paper->gridSpacing==6.5,
            "desktop save and reopen keeps paper appearance alongside brush data");
+    brushPanelUi->setTool(Tool::Pen); const auto penSettings=brushPanelUi->appearance(Tool::Pen);
+    brushPanelUi->setTool(Tool::Marker); const auto markerSettings=brushPanelUi->appearance(Tool::Marker);
+    verify(penSettings.color==QColor("#d02070") && penSettings.width==5.5 && !penSettings.pressureSensitive &&
+           markerSettings.color==QColor("#50b8e8") && markerSettings.width==16 && markerSettings.pressureSensitive,
+           "pen and highlighter preserve independent settings across tool switches");
+    brushPanelUi->setTool(Tool::Pen); selectColor(QColor("#243e3c"));
+    widthUi->setValue(2.5); pressureUi->setChecked(true);
+    brushPanelUi->setTool(Tool::Marker); selectColor(QColor("#f6c03e"));
+    widthUi->setValue(12); pressureUi->setChecked(false);
+    brushPanelUi->setTool(Tool::Pen);
     paper->paperStyle="blank"; paper->gridSpacing=8; paper->update();
     paper->setStrokes(fixture); if(paper->inkChanged) paper->inkChanged(); app.processEvents();
 
