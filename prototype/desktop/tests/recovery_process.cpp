@@ -5,6 +5,7 @@
 #include <QtTest>
 #include <QFileDialog>
 #include <QProcess>
+#include <QSaveFile>
 #include <QTemporaryDir>
 
 static void check(bool value, const char *message) {
@@ -183,6 +184,13 @@ int main(int argc, char **argv) {
     app.setOrganizationName("InkMateRecoveryTest");
     app.setApplicationName("InkMateRecoveryTest");
     const QStringList args = app.arguments();
+    if (args.size() > 2 && args.at(1) == "--interrupt-save") {
+        QSaveFile interrupted(args.at(2));
+        const QByteArray partial("{\"format\":\"incomplete interrupted save\"");
+        if (!interrupted.open(QIODevice::WriteOnly) || interrupted.write(partial) != partial.size() || !interrupted.flush()) return 31;
+        fprintf(stdout, "SAVE_TEMP_WRITTEN\n"); fflush(stdout);
+        for (;;) QThread::msleep(1000);
+    }
     if (args.size() > 1 && (args.at(1) == "--writer" || args.at(1) == "--writer-unsaved" || args.at(1) == "--recover-saved" || args.at(1) == "--recover-unsaved" || args.at(1) == "--discard")) return childMain(app, args);
 
     QTemporaryDir temporary;
@@ -217,6 +225,35 @@ int main(int argc, char **argv) {
     check(isolated.pending().isEmpty(), "a second process cannot claim or discard the live writer checkpoint");
     writer.kill();
     check(writer.waitForFinished(10000), "only the spawned writer process is terminated");
+
+    QProcess interruptedSave;
+    interruptedSave.setProcessChannelMode(QProcess::MergedChannels);
+    interruptedSave.setProcessEnvironment(env);
+    interruptedSave.setProgram(QCoreApplication::applicationFilePath());
+    interruptedSave.setArguments({"--interrupt-save", savedPath});
+    interruptedSave.start();
+    check(interruptedSave.waitForStarted(), "atomic-save interruption process starts in the temporary profile");
+    QByteArray interruptOutput;
+    QElapsedTimer interruptDeadline; interruptDeadline.start();
+    while (!interruptOutput.contains("SAVE_TEMP_WRITTEN") && interruptDeadline.elapsed() < 5000 && interruptedSave.state() != QProcess::NotRunning) {
+        if (interruptedSave.canReadLine()) interruptOutput += interruptedSave.readLine();
+        else interruptedSave.waitForReadyRead(250);
+    }
+    check(interruptOutput.contains("SAVE_TEMP_WRITTEN"), "replacement bytes are flushed to the atomic temporary file before termination");
+    interruptedSave.kill();
+    check(interruptedSave.waitForFinished(10000), "only the spawned interrupted-save process is terminated");
+    QFile savedAfterInterruption(savedPath);
+    check(savedAfterInterruption.open(QIODevice::ReadOnly), "previously saved notebook remains available after interrupted replacement");
+    QJsonParseError savedParse;
+    const auto savedDocument = QJsonDocument::fromJson(savedAfterInterruption.readAll(), &savedParse);
+    auto savedNotebook = Notebook::fromJson(savedDocument.object());
+    check(savedParse.error == QJsonParseError::NoError && savedNotebook && savedNotebook->pages.size() == 2,
+          "atomic interrupted save leaves the prior portable notebook readable");
+    const auto confirmedCheckpoints = isolated.pending();
+    Notebook checkpointAfterInterruption;
+    check(confirmedCheckpoints.size() == 1 && isolated.read(confirmedCheckpoints.first(), &checkpointAfterInterruption) &&
+          checkpointAfterInterruption.pages.size() == 3 && !checkpointAfterInterruption.pages[2].strokes.isEmpty(),
+          "independent last recovery checkpoint remains readable after interrupted save");
 
     QProcess recovery;
     recovery.setProcessChannelMode(QProcess::MergedChannels);
