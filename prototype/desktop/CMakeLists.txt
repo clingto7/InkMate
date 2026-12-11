@@ -42,7 +42,12 @@ set(INKMATE_DESK_SOURCES paper.cpp brush.cpp paperdialog.cpp livecontext.cpp pri
 add_executable(InkMatePrototype MACOSX_BUNDLE WIN32 main.cpp ${INKMATE_DESK_SOURCES})
 target_link_libraries(InkMatePrototype PRIVATE Qt6::Widgets Qt6::Network)
 target_link_libraries(InkMatePrototype PRIVATE InkMateBuildMetadata)
-set_target_properties(InkMatePrototype PROPERTIES MACOSX_BUNDLE_BUNDLE_NAME "墨伴")
+set_target_properties(InkMatePrototype PROPERTIES
+    MACOSX_BUNDLE_BUNDLE_NAME "墨伴"
+    MACOSX_BUNDLE_GUI_IDENTIFIER "org.inkmate.desktop"
+    MACOSX_BUNDLE_SHORT_VERSION_STRING "${INKMATE_BUILD_VERSION}"
+    MACOSX_BUNDLE_BUNDLE_VERSION "${PROJECT_VERSION}"
+)
 if(APPLE)
     set_target_properties(InkMatePrototype PROPERTIES INSTALL_RPATH "@executable_path/../Frameworks")
 elseif(UNIX)
