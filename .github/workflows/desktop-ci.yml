@@ -53,7 +53,7 @@ jobs:
 
       - name: Install pinned OCR test dependencies
         shell: bash
-        run: uv pip install --system rapidocr==3.10.1 onnxruntime==1.32.0
+        run: uv pip install --system rapidocr==3.10.1 onnxruntime==1.32.0 pypdfium2==5.15.2
 
       - name: Build and run regression suite
         shell: bash

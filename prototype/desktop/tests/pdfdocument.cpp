@@ -1,0 +1,133 @@
+#include "../pdfdocument.h"
+#include "../paper.h"
+
+#include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QFile>
+#include <QtTest>
+
+static QByteArray mixedPdf() {
+    QList<QByteArray> objects;
+    objects << "<< /Type /Catalog /Pages 2 0 R >>"
+            << "<< /Type /Pages /Kids [3 0 R 5 0 R 7 0 R 9 0 R] /Count 4 >>";
+    const QList<QByteArray> boxes = {
+        "[0 0 595 842]", "[0 0 842 595]", "[0 0 612 792]", "[0 0 420 595]"
+    };
+    for (int i = 0; i < boxes.size(); ++i) {
+        const int pageObject = 3 + i * 2;
+        const int contentsObject = pageObject + 1;
+        const QByteArray rotation = i == 2 ? " /Rotate 90" : "";
+        const QByteArray crop = i == 3 ? " /CropBox [12 18 408 577]" : "";
+        objects << "<< /Type /Page /Parent 2 0 R /MediaBox " + boxes[i] + crop + rotation +
+                       " /Resources << >> /Contents " + QByteArray::number(contentsObject) + " 0 R >>";
+        const QByteArray content = "0.1 0.3 0.25 rg 24 24 120 90 re f\n";
+        objects << "<< /Length " + QByteArray::number(content.size()) + " >>\nstream\n" + content + "endstream";
+    }
+
+    QByteArray pdf = "%PDF-1.4\n";
+    QList<qint64> offsets{0};
+    for (int i = 0; i < objects.size(); ++i) {
+        offsets.append(pdf.size());
+        pdf += QByteArray::number(i + 1) + " 0 obj\n" + objects[i] + "\nendobj\n";
+    }
+    const qint64 xref = pdf.size();
+    pdf += "xref\n0 " + QByteArray::number(objects.size() + 1) + "\n0000000000 65535 f \n";
+    for (int i = 1; i < offsets.size(); ++i)
+        pdf += QByteArray::number(offsets[i]).rightJustified(10, '0') + " 00000 n \n";
+    pdf += "trailer\n<< /Size " + QByteArray::number(objects.size() + 1) +
+           " /Root 1 0 R >>\nstartxref\n" + QByteArray::number(xref) + "\n%%EOF\n";
+    return pdf;
+}
+
+class PdfDocumentRegression : public QObject {
+    Q_OBJECT
+private slots:
+    void rendersActualPdfPagesAtTheirEffectiveSizes() {
+        QByteArray pdf = mixedPdf();
+        const QString fixture = qEnvironmentVariable("INKMATE_PDF_FIXTURE");
+        if (!fixture.isEmpty()) {
+            QFile file(fixture);
+            QVERIFY2(file.open(QIODevice::ReadOnly), qPrintable(file.errorString()));
+            pdf = file.readAll();
+        }
+
+        QString error;
+        const auto pages = PdfDocument::render(pdf, &error);
+        QVERIFY2(pages.has_value(), qPrintable(error));
+        QCOMPARE(pages->size(), 4);
+        const QList<QSizeF> expectedPoints = {{595, 842}, {842, 595}, {792, 612}, {396, 559}};
+        for (int i = 0; i < pages->size(); ++i) {
+            const auto &page = pages->at(i);
+            QImage image;
+            QVERIFY(image.loadFromData(page.png, "PNG"));
+            QVERIFY(image.width() > 200 && image.height() > 200);
+            QVERIFY(image.width() <= 2048 && image.height() <= 2048 && image.sizeInBytes() <= 16 * 1024 * 1024);
+            const QSizeF expectedMm(expectedPoints[i].width() * 25.4 / 72.0,
+                                    expectedPoints[i].height() * 25.4 / 72.0);
+            QVERIFY(qAbs(page.sizeMillimeters.width() - expectedMm.width()) < .02);
+            QVERIFY(qAbs(page.sizeMillimeters.height() - expectedMm.height()) < .02);
+            QVERIFY(qAbs(qreal(image.width()) / image.height() -
+                         page.sizeMillimeters.width() / page.sizeMillimeters.height()) < .01);
+            bool containsRenderedContent = false;
+            for (int y = 0; y < image.height() && !containsRenderedContent; y += qMax(1, image.height() / 64))
+                for (int x = 0; x < image.width(); x += qMax(1, image.width() / 64))
+                    if (image.pixelColor(x, y) != QColor(Qt::white)) { containsRenderedContent = true; break; }
+            QVERIFY(containsRenderedContent);
+        }
+    }
+
+    void notebookSerializationEmbedsPdfAndStablePageSources() {
+        const QByteArray pdf = mixedPdf();
+        Notebook notebook = Notebook::create();
+        notebook.title = "Mixed lecture";
+        notebook.embeddedPdf = pdf;
+        notebook.pages.clear();
+        for (int source = 0; source < 4; ++source) {
+            NotebookPage page;
+            page.id = QString("page-%1").arg(source);
+            page.sourcePdfPage = source;
+            page.millimeters = {qreal(100 + source), qreal(200 + source)};
+            if (source == 2)
+                page.strokes.append({1, Tool::Pen, {{{.31, .68}, 42, .7, {3, -2}, Qt::LeftButton}}});
+            notebook.pages.append(page);
+        }
+
+        const auto encoded = notebook.toJson();
+        QCOMPARE(encoded.value("version").toInt(), 2);
+        QCOMPARE(encoded.value("sourcePdfSha256").toString().toLatin1(),
+                 QCryptographicHash::hash(pdf, QCryptographicHash::Sha256).toHex());
+        const auto loaded = Notebook::fromJson(encoded);
+        QVERIFY(loaded.has_value());
+        QCOMPARE(loaded->embeddedPdf, pdf);
+        QCOMPARE(loaded->pages.size(), 4);
+        for (int source = 0; source < 4; ++source)
+            QCOMPARE(loaded->pages[source].sourcePdfPage, source);
+        QCOMPARE(loaded->pages[2].strokes.first().samples.first().page, QPointF(.31, .68));
+
+        auto legacy = Notebook::create().toJson();
+        legacy.insert("version", 1);
+        legacy.remove("sourcePdfBase64");
+        legacy.remove("sourcePdfSha256");
+        auto legacyPages = legacy.value("pages").toArray();
+        auto legacyPage = legacyPages.first().toObject();
+        legacyPage.remove("sourcePdfPage");
+        legacyPages[0] = legacyPage;
+        legacy.insert("pages", legacyPages);
+        const auto legacyNotebook = Notebook::fromJson(legacy);
+        QVERIFY(legacyNotebook.has_value());
+        QVERIFY(legacyNotebook->embeddedPdf.isEmpty());
+        QCOMPARE(legacyNotebook->pages.first().sourcePdfPage, -1);
+
+        auto tampered = encoded;
+        tampered.insert("sourcePdfSha256", QString(64, '0'));
+        QVERIFY(!Notebook::fromJson(tampered));
+    }
+};
+
+int main(int argc, char **argv) {
+    QCoreApplication app(argc, argv);
+    PdfDocumentRegression test;
+    return QTest::qExec(&test, argc, argv);
+}
+
+#include "pdfdocument.moc"
