@@ -65,6 +65,7 @@ endif()
 
 add_executable(InkMatePrototype MACOSX_BUNDLE WIN32 main.cpp ${INKMATE_DESK_SOURCES} ${INKMATE_ICON_SOURCES})
 if(EXISTS "${INKMATE_ICON_DIR}/InkMate.svg")
+    target_compile_definitions(InkMatePrototype PRIVATE INKMATE_HAS_ICON=1)
     set_source_files_properties("${INKMATE_ICON_PNG}" PROPERTIES QT_RESOURCE_ALIAS "app-icon.png")
     qt_add_resources(InkMatePrototype app_icon PREFIX "/inkmate" FILES "${INKMATE_ICON_PNG}")
     if(UNIX AND NOT APPLE)
