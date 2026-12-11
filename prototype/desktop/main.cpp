@@ -936,8 +936,19 @@ static int verifyClassroomNotebook(QApplication &app, Desk &desk, const QString 
         return finish(false,"switching the public brush action did not create distinct page ink");
     if(auto *undo=action("撤销")) undo->trigger(); else return finish(false,"undo action not found");
     if(!second->strokes.isEmpty() || first->strokes.size()!=1) return finish(false,"undo did not affect only the active page");
-    second->setFocus(); QKeyEvent penShortcut(QEvent::KeyPress,Qt::Key_P,Qt::NoModifier);
-    QApplication::sendEvent(second,&penShortcut); app.processEvents();
+    second->setFocus();
+    auto *activeWindow=desk.windowHandle();
+    if(activeWindow) activeWindow->requestActivate();
+    QElapsedTimer activationWait; activationWait.start();
+    while(!desk.isActiveWindow() && activationWait.elapsed()<3000) {
+        app.processEvents(); QThread::msleep(10);
+    }
+    if(!activeWindow || !desk.isActiveWindow())
+        return finish(false,"classroom verification window did not become active for the public shortcut");
+    QKeyEvent penShortcut(QEvent::KeyPress,Qt::Key_P,Qt::NoModifier);
+    QApplication::sendEvent(activeWindow,&penShortcut);
+    QKeyEvent penRelease(QEvent::KeyRelease,Qt::Key_P,Qt::NoModifier);
+    QApplication::sendEvent(activeWindow,&penRelease); app.processEvents();
     if(second->tool!=Tool::Pen) return finish(false,"pen keyboard shortcut did not select the pen");
     draw(second,{{.3,.42},{.34,.45},{.38,.42}});
     QAction *paperSettings=desk.findChild<QAction*>("paperSettings");

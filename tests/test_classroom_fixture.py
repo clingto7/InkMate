@@ -18,6 +18,13 @@ class ClassroomLectureFixtureTests(unittest.TestCase):
         self.assertIn("cat /out/classroom-notebook-evidence.json", acceptance)
         self.assertIn("exit \"$classroom_status\"", acceptance)
 
+    def test_classroom_shortcut_verification_targets_active_window(self):
+        source = (ROOT / "prototype/desktop/main.cpp").read_text()
+        self.assertIn("activeWindow->requestActivate()", source)
+        self.assertIn("desk.isActiveWindow()", source)
+        self.assertIn("QApplication::sendEvent(activeWindow,&penShortcut)", source)
+        self.assertIn("QApplication::sendEvent(activeWindow,&penRelease)", source)
+
     def test_release_workflow_gates_tags_on_the_windows_classroom_acceptance(self):
         workflow = (ROOT / ".github/workflows/desktop-release.yml").read_text()
         self.assertIn("tests/fixtures/classroom-lecture-six-pages.inkmate -text", (ROOT / ".gitattributes").read_text())
