@@ -15,9 +15,9 @@
 | 原生依赖 | OpenCV headless 5.1.0.95、NumPy 2.4.6、Shapely 2.2.0、pyclipper 1.4.0、pypdfium2 5.15.2。每种架构的完整版本与散列见 [Ubuntu 依赖锁](../../packaging/ubuntu/) |
 | 系统桌面库 | glibc、libstdc++、GLib、OpenGL、X11、XCB、字体及会话运行库由 Ubuntu 提供。可用 `dpkg-deb -f 包文件名 Depends` 查看该包的确切依赖 |
 
-构建使用各架构的原生 runner、CMake、Ninja 和 dpkg-deb。首次安装验证在仅挂载成品 deb 的 Ubuntu 容器内运行。容器从安装前就以 `--network=none` 启动。新建的普通用户第一次打开应用时使用空缓存，通过笔迹事件写入，并从应用现有的本地订阅读取未抬笔时的识别结果。[构建与安装工作流](../../.github/workflows/ubuntu-packages.yml)
+构建使用各架构的原生 runner、CMake、Ninja 和 dpkg-deb。首次安装验证在仅挂载成品 deb 的 Ubuntu 容器内运行。容器从安装前就以 `--network=none` 启动。新建的普通用户第一次打开应用时使用空缓存，以 XCB 桌面插件在 Xvfb 中打开窗口，通过笔迹事件写入，并从应用现有的本地订阅读取未抬笔时的识别结果。[构建与安装工作流](../../.github/workflows/ubuntu-packages.yml)
 
 | 系统 | 实际安装版本与提交 | 应用订阅结果 |
 | --- | --- | --- |
-| Ubuntu 22.04 amd64 | 0.1.0-preview.7，e5146f25ca0f | 第 6 笔尚未抬起，画布和 OCR 修订均为 20，文本为 `y = ×`。[安装记录](https://github.com/clingto7/InkMate/actions/runs/48761093528/job/149901104251) |
-| Ubuntu 24.04 arm64 | 0.1.0-preview.7，e5146f25ca0f | 第 6 笔尚未抬起，画布和 OCR 修订均为 20，文本为 `y = ×`。[安装记录](https://github.com/clingto7/InkMate/actions/runs/48761093528/job/149901104394) |
+| Ubuntu 22.04 amd64 | 0.1.0-preview.9，4654c40468d8 | 第 6 笔尚未抬起，画布和 OCR 修订均为 20，文本为 `y = ×`。[安装记录](https://github.com/clingto7/InkMate/actions/runs/48762770373/job/149906816586) |
+| Ubuntu 24.04 arm64 | 0.1.0-preview.9，4654c40468d8 | 第 6 笔尚未抬起，画布和 OCR 修订均为 20，文本为 `y = ×`。[安装记录](https://github.com/clingto7/InkMate/actions/runs/48762770373/job/149906817214) |
