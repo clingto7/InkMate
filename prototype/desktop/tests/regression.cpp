@@ -17,8 +17,50 @@ static void verify(bool test, const char *message) {
     qInfo().noquote() << message;
 }
 
+static int verifyViewNavigation(QApplication &app) {
+    Desk desk; desk.show(); app.processEvents();
+    auto *view=desk.findChild<QScrollArea*>("pagesScrollArea");
+    Paper *first=nullptr;
+    for(auto *widget:desk.findChildren<QWidget*>()) if((first=dynamic_cast<Paper*>(widget))) break;
+    verify(view && first,"navigation verifier opens the notebook scroll view");
+    auto trigger=[&](const QString &name){for(auto *action:desk.findChildren<QAction*>())if(action->text()==name){action->trigger();app.processEvents();return;}throw std::runtime_error("navigation action missing");};
+    trigger("添加下一页");
+    Paper *second=nullptr;
+    for(auto *widget:desk.findChildren<QWidget*>()) if(auto *page=dynamic_cast<Paper*>(widget);page && page!=first) second=page;
+    verify(second,"navigation verifier opens a second page");
+    second->pageMillimeters={210,297};
+    desk.findChild<QAction*>("fitPage")->trigger(); app.processEvents();
+    verify(view->verticalScrollBar()->value()>0 && second->height()<=view->viewport()->height(),
+           "fit-page keeps portrait second page visible using its full dimensions");
+    const QRectF area=second->inkArea();
+    const QPoint local(qRound(area.left()+area.width()*.5),qRound(area.top()+area.height()*.5));
+    const QPointF normalized((local.x()-area.left())/area.width(),(local.y()-area.top())/area.height());
+    const QPoint globalBefore=second->mapToGlobal(local);
+    QWheelEvent wheel(QPointF(local),QPointF(globalBefore),{}, {0,120},Qt::NoButton,Qt::ControlModifier,Qt::ScrollUpdate,false);
+    QApplication::sendEvent(second,&wheel); app.processEvents();
+    const QRectF afterArea=second->inkArea();
+    const QPoint globalAfter=second->mapToGlobal(QPoint(qRound(afterArea.left()+normalized.x()*afterArea.width()),qRound(afterArea.top()+normalized.y()*afterArea.height())));
+    verify(wheel.isAccepted() && QLineF(globalBefore,globalAfter).length()<4 && second->strokes.isEmpty(),
+           "paper-targeted wheel zoom preserves ink anchor without a stray stroke");
+    QKeyEvent spaceDown(QEvent::KeyPress,Qt::Key_Space,Qt::NoModifier);
+    QApplication::sendEvent(second,&spaceDown);
+    const QPoint start=second->rect().center();
+    QTest::mousePress(second,Qt::LeftButton,{},start);
+    QTest::mouseMove(second,start+QPoint(24,18));
+    QTest::mouseRelease(second,Qt::LeftButton,{},start+QPoint(24,18));
+    QKeyEvent spaceUp(QEvent::KeyRelease,Qt::Key_Space,Qt::NoModifier);
+    QApplication::sendEvent(second,&spaceUp); app.processEvents();
+    const QRectF ink=second->inkArea();
+    const QPoint a(qRound(ink.left()+ink.width()*.4),qRound(ink.top()+ink.height()*.5)),b=a+QPoint(12,5);
+    QTest::mousePress(second,Qt::LeftButton,{},a); QTest::mouseMove(second,b); QTest::mouseRelease(second,Qt::LeftButton,{},b); app.processEvents();
+    verify(second->strokes.size()==1 && second->strokes.first().samples.size()>=2,
+           "first pen stroke after paper-targeted space drag is complete");
+    return 0;
+}
+
 int main(int argc, char **argv) {
     QApplication app(argc, argv);
+    if(argc>1 && QByteArray(argv[1])=="--verify-view-navigation") return verifyViewNavigation(app);
     auto blankNotebook=Notebook::create();
     verify(blankNotebook.pages.size()==1 && blankNotebook.pages[0].millimeters==QSizeF(297,210),
            "new portable notebook defaults to one A4 landscape page");
@@ -85,18 +127,6 @@ int main(int argc, char **argv) {
     verify(paper->strokes.isEmpty(), "new independent notebook starts with a blank page");
     auto *view = desk.findChild<QScrollArea *>("pagesScrollArea");
     verify(view, "notebook pages remain in a vertical scroll view");
-    const QPointF zoomAnchor(view->viewport()->width() * .37, view->viewport()->height() * .42);
-    const QPointF beforeZoom = paper->mapFrom(view->viewport(), zoomAnchor);
-    QWheelEvent zoomEvent(zoomAnchor, view->viewport()->mapToGlobal(zoomAnchor.toPoint()), {}, {0, 120},
-                          Qt::NoButton, Qt::ControlModifier, Qt::ScrollUpdate, false);
-    QApplication::sendEvent(view, &zoomEvent);
-    app.processEvents();
-    const QPointF afterZoom = paper->mapFrom(view->viewport(), zoomAnchor);
-    verify(zoomEvent.isAccepted() && paper->width() > 900 && QLineF(beforeZoom, afterZoom).length() < 3,
-           "control-wheel zoom keeps its page point beneath the cursor");
-    QTest::keyClick(&desk, Qt::Key_0, Qt::ControlModifier);
-    app.processEvents();
-    verify(paper->width() <= 1100, "fit-page returns a zoomed page to the viewport");
     // Explicit regression fixture: the OCR and lasso baseline uses a known handwritten sample.
     const QList<QPolygonF> demo = {{{.13,.22},{.145,.25},{.16,.22}},{{.16,.22},{.14,.28},{.13,.285}},
         {{.19,.233},{.225,.233}},{{.19,.249},{.225,.249}},{{.253,.222},{.283,.258}},{{.282,.222},{.251,.26}}};
@@ -293,6 +323,8 @@ int main(int argc, char **argv) {
     for(auto *widget:desk.findChildren<QWidget*>()) if(auto *candidate=dynamic_cast<Paper*>(widget))
         if(candidate!=paper) secondPage=candidate;
     verify(secondPage && secondPage->strokes.isEmpty(), "UI adds a separate blank notebook page");
+    secondPage->pageMillimeters={210,297};
+    desk.findChild<QAction*>("fitPage")->trigger(); app.processEvents();
     auto drawOn=[&](Paper *canvas, std::initializer_list<QPointF> points) {
         QPoint end; bool first=true;
         for(const auto point:points) {

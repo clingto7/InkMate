@@ -6,13 +6,9 @@
 class ViewTransform {
 public:
     qreal zoom() const { return scale; }
-    QPointF offset() const { return translation; }
-    void set(qreal nextScale, QPointF nextOffset);
-    void zoomAt(qreal factor, QPointF viewportAnchor, QPointF contentAnchor);
-    void panBy(QPointF delta);
-    void fit(QSizeF content, QSizeF viewport);
+    void set(qreal nextScale);
+    void zoomBy(qreal factor);
 
 private:
     qreal scale = 1.0;
-    QPointF translation;
 };
