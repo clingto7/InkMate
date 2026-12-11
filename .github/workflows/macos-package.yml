@@ -4,8 +4,6 @@ on:
   push:
     branches:
       - 'ticket/4-mac'
-    tags:
-      - 'v*'
   workflow_call:
 
 permissions:
@@ -93,7 +91,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ steps.metadata.outputs.artifact }}
-          path: ${{ steps.metadata.outputs.artifact }}.dmg
+          path: |
+            ${{ steps.metadata.outputs.artifact }}.dmg
+            staging/build-info.txt
           if-no-files-found: error
           retention-days: 14
 
@@ -155,3 +155,9 @@ jobs:
           mv "$RUNNER_TEMP/offline-ocr-evidence.with-host.json" "$RUNNER_TEMP/offline-ocr-evidence.json"
           cat "$RUNNER_TEMP/offline-ocr-evidence.json"
           jq -e --arg version "$EXPECTED_VERSION" --arg commit "$expected_short_commit" --arg hostOS "$host_macos" --arg hostArchitecture "$host_architecture" '.ok == true and .version == $version and .commit == $commit and .hostOS == $hostOS and .hostArchitecture == $hostArchitecture and .activeStrokeObserved == true and .mode == "installed-app-offline-ocr" and (.transcription | type == "string" and length > 0)' "$RUNNER_TEMP/offline-ocr-evidence.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: inkmate-macos-arm64-offline-evidence-${{ github.sha }}
+          path: ${{ runner.temp }}/offline-ocr-evidence.json
+          if-no-files-found: error
+          retention-days: 14
