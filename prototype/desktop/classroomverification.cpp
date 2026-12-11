@@ -26,7 +26,7 @@ namespace {
 
 QAction *findAction(QWidget &window, const QString &label) {
     for (auto *action : window.findChildren<QAction *>())
-        if (action->text() == label) return action;
+        if (action->objectName() == label || action->text() == label) return action;
     return nullptr;
 }
 
@@ -162,8 +162,11 @@ bool verifyOutputPdf(const QString &path, const QList<QSizeF> &expected, const Q
         }
     }
     *annotationVisible = significantInkPixels >= 8;
-    *visualEvidence = QJsonObject{{"page",3},{"normalizedRegion",QJsonArray{.63,.64,.25,.25}},
-        {"perChannelDeltaThreshold",48},{"sampleStepPixels",2},{"significantInkPixels",significantInkPixels}};
+    visualEvidence->insert("page",3);
+    visualEvidence->insert("normalizedRegion",QJsonArray{.63,.64,.25,.25});
+    visualEvidence->insert("perChannelDeltaThreshold",48);
+    visualEvidence->insert("sampleStepPixels",2);
+    visualEvidence->insert("significantInkPixels",significantInkPixels);
     if (!*annotationVisible) { *error = "Added annotation was not visibly distinct from source background in its localized page region"; return false; }
     return true;
 }
@@ -262,6 +265,7 @@ int verifyClassroomLecture(QApplication &app, QWidget &window, const QStringList
         QThread::msleep(40);
     }
     if (!QFileInfo::exists(continueMarker)) return finish(false, "Timed out waiting for the offline continuation marker");
+    evidence.insert("continuationMarkerObserved", true);
     evidence.insert("networkCutWaitReleased", true);
     evidence.remove("phase");
     if (auto *pen = findAction(window, "钢笔")) pen->trigger(); else return finish(false, "Pen tool is missing from normal UI");
@@ -287,7 +291,7 @@ int verifyClassroomLecture(QApplication &app, QWidget &window, const QStringList
         return finish(false, "Saved source notebook did not retain embedded lecture and editable annotations");
     evidence.insert("sourceStillEditable", true);
     evidence.insert("pageStrokeCountsAfterContinuation", QJsonArray{initialStrokes[0],initialStrokes[1],6,initialStrokes[3],initialStrokes[4],initialStrokes[5]});
-    if (!selectFileDialog(window, "导出批注 PDF…", outputPath, &openError)) return finish(false, "Normal UI could not export the annotated PDF: " + openError);
+    if (!selectFileDialog(window, "exportPdf", outputPath, &openError)) return finish(false, "Normal UI exportPdf action could not export the annotated PDF: " + openError);
     app.processEvents();
     bool annotationVisible = false;
     QJsonArray actualDimensions;
@@ -298,10 +302,11 @@ int verifyClassroomLecture(QApplication &app, QWidget &window, const QStringList
     if (!unchangedInput.open(QIODevice::ReadOnly) || QCryptographicHash::hash(unchangedInput.readAll(), QCryptographicHash::Sha256) != originalHash)
         return finish(false, "Original supplied notebook changed during verification");
     evidence.insert("exportPages", 6);
+    evidence.insert("exportAction", "exportPdf");
     evidence.insert("exportDimensionsMm", actualDimensions);
     evidence.insert("annotationVisibleInPdf", annotationVisible);
     evidence.insert("annotationVisualCheck", visualEvidence);
     evidence.insert("originalInputUnchanged", true);
     evidence.insert("phase", "complete");
-    return finish(true, "Installed app continued the final portable lecture offline, saved editable ink, and exported six ordered pages");
+    return finish(true, "Installed app continued the final portable lecture after the wait point, saved editable ink, and exported six ordered pages");
 }

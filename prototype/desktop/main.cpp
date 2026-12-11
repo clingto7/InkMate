@@ -1,5 +1,6 @@
 #include "paper.h"
 #include "pdfdocument.h"
+#include "pdfexport.h"
 #include "livecontext.h"
 #include "recovery.h"
 #include "paperdialog.h"
@@ -287,6 +288,19 @@ class Desk : public QMainWindow {
         currentFile=path; setWindowTitle("墨伴 · "+QFileInfo(path).fileName());
         dirty=false;
         if (!recoveryFile.isEmpty() && recoveryLock) recovery.remove(recoveryFile, *recoveryLock);
+    }
+    void exportPdf() {
+        capturePage();
+        const QString path = QFileDialog::getSaveFileName(this, "导出批注 PDF", notebook.title + ".pdf", "PDF 文档 (*.pdf)");
+        if (path.isEmpty()) return;
+        QString output = path;
+        if (!output.endsWith(".pdf", Qt::CaseInsensitive)) output += ".pdf";
+        QString error;
+        if (!PdfExport::write(notebook, output, &error)) {
+            QMessageBox::warning(this, "导出失败", error);
+            return;
+        }
+        status->setText("已导出 PDF  ·  " + QFileInfo(output).fileName());
     }
     void newNotebook() {
         if(!confirmDiscard()) return;
@@ -660,6 +674,8 @@ public:
         QAction *newPage=documentMenu->addAction("添加下一页");
         QAction *insertPage=documentMenu->addAction("在当前页后插入空白页");
         QAction *save=documentMenu->addAction("保存笔记…");
+        QAction *exportPdfAction=documentMenu->addAction("导出批注 PDF…");
+        exportPdfAction->setObjectName("exportPdf");
         QAction *open=documentMenu->addAction("打开笔记…");
         auto *viewMenu=menuBar()->addMenu("视图");
         QAction *fitAction=viewMenu->addAction("适合页面"); fitAction->setShortcut(QKeySequence("Ctrl+0")); fitAction->setObjectName("fitPage");
@@ -683,6 +699,7 @@ public:
         connect(newPage,&QAction::triggered,this,[this]{addNotebookPage();});
         connect(insertPage,&QAction::triggered,this,[this]{insertNotebookPageAfterActive();});
         connect(save,&QAction::triggered,this,[this]{saveNotebook();});
+        connect(exportPdfAction,&QAction::triggered,this,[this]{exportPdf();});
         connect(open,&QAction::triggered,this,[this]{openNotebook();});
         auto documentButton=new QToolButton; documentButton->setText("笔记"); documentButton->setMenu(documentMenu); documentButton->setPopupMode(QToolButton::InstantPopup); head->addWidget(documentButton);
         auto layoutChoice=new QComboBox;
