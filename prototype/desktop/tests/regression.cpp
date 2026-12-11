@@ -287,6 +287,26 @@ int main(int argc, char **argv) {
     auto *presetsUi=desk.findChild<QComboBox*>("brushPresets");
     verify(brushPanelUi && widthUi && pressureUi && colorUi && presetNameUi && savePresetUi && presetsUi,
            "normal desktop entry displays brush color, width, pressure, and preset controls");
+    auto *brushToggle=desk.findChild<QAction*>("toggleBrushPanel");
+    auto *toolStatus=desk.findChild<QLabel*>("toolStatus");
+    QToolButton *brushToggleButton=nullptr;
+    for(auto *toolbar:desk.findChildren<QToolBar*>()) for(auto *button:toolbar->findChildren<QToolButton*>())
+        if(button->defaultAction()==brushToggle) brushToggleButton=button;
+    verify(brushToggle && toolStatus && !brushPanelUi->isVisible(),
+           "brush controls start closed with a visible tool summary");
+    verify(brushToggleButton,"toolbar exposes the brush panel toggle through its normal button");
+    verify(toolStatus->text().contains("钢笔") && toolStatus->text().contains(brushPanelUi->appearance(Tool::Pen).color.name(QColor::HexRgb)) &&
+           toolStatus->text().contains(QString::number(brushPanelUi->appearance(Tool::Pen).width,'f',1)),
+           "closed brush panel summary shows current tool, color, and width");
+    QTest::mouseClick(brushToggleButton,Qt::LeftButton); app.processEvents();
+    const QRect panelOnScreen(brushPanelUi->mapToGlobal(QPoint(0,0)),brushPanelUi->size());
+    const QRect inkOnScreen(paper->mapToGlobal(paper->inkArea().topLeft().toPoint()),paper->inkArea().size().toSize());
+    verify(brushPanelUi->isVisible() && brushToggle->isChecked() &&
+           brushToggle->text().contains("收起") && !panelOnScreen.intersects(inkOnScreen),
+           "opening brush controls gives selected feedback and stays clear of the ink area");
+    QTest::mouseClick(brushToggleButton,Qt::LeftButton); app.processEvents();
+    verify(!brushPanelUi->isVisible() && !brushToggle->isChecked() && brushToggle->text().contains("设置"),
+           "closing brush controls gives matching selected feedback");
     auto selectColor=[&](const QColor &color){
         QTimer::singleShot(0,[&]{
             if(auto *dialog=qobject_cast<QColorDialog*>(QApplication::activeModalWidget())) {
@@ -303,11 +323,35 @@ int main(int argc, char **argv) {
            qFuzzyCompare(paper->strokes.last().brush.width,5.5) && !paper->strokes.last().brush.pressureSensitive &&
            !paper->strokes.last().samples.first().pressure,
            "mouse writing snapshots the selected pressureless pen appearance");
+    verify(toolStatus->text().contains("钢笔") && toolStatus->text().contains("#d02070") && toolStatus->text().contains("5.5"),
+           "closed panel summary follows selected pen appearance");
     chooseTool("荧光笔"); selectColor(QColor("#50b8e8"));
     widthUi->setValue(16); pressureUi->setChecked(true); gesture({{.68,.75},{.78,.75}});
     verify(paper->strokes.last().brush.color==QColor("#50b8e8") && paper->strokes.last().brush.width==16 &&
            paper->strokes.last().brush.pressureSensitive,
            "highlighter controls change only the subsequent stroke appearance");
+    verify(toolStatus->text().contains("荧光笔") && toolStatus->text().contains("#50b8e8") && toolStatus->text().contains("16.0"),
+           "closed panel summary follows selected highlighter appearance");
+    chooseTool("荧光笔");
+    const auto tabletArea=paper->inkArea();
+    const QPoint tabletStart(qRound(tabletArea.left()+.72*tabletArea.width()),qRound(tabletArea.top()+.84*tabletArea.height()));
+    const QPoint tabletEnd=tabletStart+QPoint(19,7);
+    QPointingDevice strokePen("first stroke stylus",54,QInputDevice::DeviceType::Stylus,QPointingDevice::PointerType::Pen,
+                              QInputDevice::Capability::Position|QInputDevice::Capability::Pressure,1,3);
+    auto tabletStrokeEvent=[&](QEvent::Type type,QPoint point,Qt::MouseButton button,Qt::MouseButtons buttons){
+        QTabletEvent event(type,&strokePen,point,paper->mapToGlobal(point),0,0,0,0,.7,0,{},button,buttons);
+        QApplication::sendEvent(paper,&event);
+    };
+    const int strokeCountBeforeTablet=paper->strokes.size();
+    tabletStrokeEvent(QEvent::TabletPress,tabletStart,Qt::LeftButton,Qt::LeftButton);
+    tabletStrokeEvent(QEvent::TabletMove,tabletEnd,Qt::NoButton,Qt::LeftButton);
+    tabletStrokeEvent(QEvent::TabletRelease,tabletEnd,Qt::LeftButton,Qt::NoButton); app.processEvents();
+    verify(paper->strokes.size()==strokeCountBeforeTablet+1 && paper->strokes.last().samples.size()>=2 &&
+           paper->strokes.last().tool==Tool::Marker,
+           "first simulated tablet stroke after tool selection is complete");
+    paper->undo();
+    verify(paper->strokes.size()==strokeCountBeforeTablet,"tablet tracer stroke is removed before later fixture checks");
+    if(argc>1 && QByteArray(argv[1])=="--verify-toolbar") return 0;
     BrushPanel restartedBrushPanel;
     verify(restartedBrushPanel.findChild<QComboBox*>("brushPresets")->findText("UI regression pen")>=0,
            "brush preset remains available in a newly opened settings session");

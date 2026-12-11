@@ -69,6 +69,8 @@ if(BUILD_TESTING)
     qt_add_resources(InkMateRegression pdf_worker PREFIX "/inkmate" FILES pdf_worker.py)
     add_test(NAME desktop-regression COMMAND InkMateRegression)
     set_tests_properties(desktop-regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    add_test(NAME desktop-toolbar-ui-regression COMMAND InkMateRegression --verify-toolbar)
+    set_tests_properties(desktop-toolbar-ui-regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     add_test(NAME desktop-navigation-roundtrip COMMAND InkMateRegression --verify-view-navigation)
     set_tests_properties(desktop-navigation-roundtrip PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 

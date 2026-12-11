@@ -76,7 +76,9 @@ int main(int argc, char **argv) {
         QTest::keyClick(desk.windowHandle(), Qt::Key_F6);
         app.processEvents();
         verify(activations == 1, "active-window key event activates the shared QAction once");
-        verify(paper(desk)->tool == Tool::Pen, "key event selects pen tool");
+        verify(paper(desk)->tool == Tool::Pen && penAction->isChecked(), "key event selects and marks the pen tool");
+        verify(desk.findChild<QLabel*>("toolStatus")->text().contains("当前工具：钢笔"),
+               "keyboard tool selection updates the visible current-tool summary");
 
         auto *toolbar = desk.findChild<QToolBar *>();
         QToolButton *penButton = nullptr;
@@ -88,8 +90,8 @@ int main(int argc, char **argv) {
             if (candidate->text() == "荧光笔") candidate->trigger();
         QTest::mouseClick(penButton, Qt::LeftButton);
         app.processEvents();
-        verify(paper(desk)->tool == Tool::Pen && activations == 2,
-               "toolbar click selects pen through the same QAction once");
+        verify(paper(desk)->tool == Tool::Pen && penAction->isChecked() && activations == 2,
+               "toolbar click selects and marks pen through the same QAction once");
 
         if (auto *addPage=action(desk,"添加下一页")) addPage->trigger();
         app.processEvents();
