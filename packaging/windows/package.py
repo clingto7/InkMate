@@ -100,6 +100,7 @@ Copy-Item (Join-Path $source 'plugins') $destination -Recurse -Force
 Copy-Item (Join-Path $source 'build-info.txt') $destination -Force
 $exe = Join-Path $destination 'bin/InkMatePrototype.exe'
 $shortcutPath = Join-Path $env:APPDATA 'Microsoft/Windows/Start Menu/Programs/InkMate.lnk'
+New-Item -ItemType Directory -Force (Split-Path -Parent $shortcutPath) | Out-Null
 $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcutPath)
 $shortcut.TargetPath = $exe
 $shortcut.WorkingDirectory = Join-Path $destination 'bin'
