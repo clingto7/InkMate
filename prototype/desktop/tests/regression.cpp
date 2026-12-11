@@ -1,5 +1,6 @@
 #define main prototype_entry
 #include "../main.cpp"
+#include "../recovery.h"
 #undef main
 
 #include <QtTest>
@@ -27,6 +28,22 @@ int main(int argc, char **argv) {
            "versioned notebook round trip preserves page identity and normalized ink");
     auto unsupported=blankNotebook.toJson(); unsupported.insert("version",99);
     verify(!Notebook::fromJson(unsupported), "unsupported notebook versions are rejected");
+    QTemporaryDir recoveryDir;
+    qputenv("INKMATE_RECOVERY_DIR", recoveryDir.path().toLocal8Bit());
+    RecoveryStore recovery(recoveryDir.path());
+    const QString checkpoint = recovery.checkpointPath(blankNotebook.id, "session-a");
+    auto activeSession = recovery.acquire(checkpoint);
+    verify(recovery.write(checkpoint, blankNotebook, "/tmp/saved.inkmate"), "recovery checkpoint is written atomically");
+    verify(recovery.pending().isEmpty(), "a live session checkpoint is not offered as abandoned recovery");
+    activeSession.reset();
+    verify(recovery.pending().contains(checkpoint), "a terminated session checkpoint becomes recoverable");
+    auto recoveryClaim = recovery.acquire(checkpoint);
+    verify(bool(recoveryClaim) && !recovery.acquire(checkpoint), "only one process can claim a recovery checkpoint");
+    Notebook recovered; QString recoveredSource;
+    verify(recovery.read(checkpoint, &recovered, &recoveredSource) && recoveredSource == "/tmp/saved.inkmate",
+           "recovery checkpoint is readable and retains its saved notebook destination");
+    verify(recovered.pages.size() == 1 && recovered.id == blankNotebook.id,
+           "recovery checkpoint round trip preserves notebook identity and page order");
     Desk desk;
     desk.show();
     app.processEvents();

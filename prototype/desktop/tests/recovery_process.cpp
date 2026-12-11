@@ -1,0 +1,227 @@
+#define main prototype_entry
+#include "../main.cpp"
+#undef main
+
+#include <QtTest>
+#include <QFileDialog>
+#include <QProcess>
+#include <QTemporaryDir>
+
+static void check(bool value, const char *message) {
+    if (!value) qFatal("%s", message);
+    qInfo().noquote() << message;
+}
+
+static void writeStroke(Paper *paper, qreal x, qreal y) {
+    const QRectF area = paper->inkArea();
+    const QPoint start(qRound(area.left() + x * area.width()), qRound(area.top() + y * area.height()));
+    const QPoint end = start + QPoint(34, 18);
+    QTest::mousePress(paper, Qt::LeftButton, Qt::NoModifier, start);
+    QTest::mouseMove(paper, end, 15);
+    QTest::mouseRelease(paper, Qt::LeftButton, Qt::NoModifier, end);
+    QCoreApplication::processEvents();
+}
+
+static void clickAction(Desk &desk, const QString &label) {
+    for (QAction *action : desk.findChildren<QAction *>()) {
+        if (action->text() == label) { action->trigger(); QCoreApplication::processEvents(); return; }
+    }
+    qFatal("Missing UI action: %s", qPrintable(label));
+}
+
+static bool saveThroughUi(Desk &desk, const QString &path) {
+    bool selected = false;
+    QTimer poll;
+    poll.setInterval(10);
+    QObject::connect(&poll, &QTimer::timeout, [&] {
+        if (auto *dialog = qobject_cast<QFileDialog *>(QApplication::activeModalWidget())) {
+            if (dialog->directory().absolutePath() != QFileInfo(path).absolutePath()) {
+                dialog->setDirectory(QFileInfo(path).absolutePath());
+                for (auto *edit : dialog->findChildren<QLineEdit *>()) edit->setText(path);
+                dialog->selectFile(path);
+                return;
+            }
+            const auto paths = dialog->selectedFiles();
+            if (!paths.isEmpty() && QDir::cleanPath(paths.first()) == QDir::cleanPath(path)) {
+                static_cast<QDialog *>(dialog)->accept();
+                selected = true;
+            } else {
+                for (auto *edit : dialog->findChildren<QLineEdit *>()) edit->setText(path);
+                dialog->selectFile(path);
+            }
+        }
+    });
+    poll.start();
+    clickAction(desk, "保存笔记…");
+    poll.stop();
+    return selected && QFileInfo::exists(path);
+}
+
+static int childMain(QApplication &app, const QStringList &args) {
+    Desk desk;
+    if (args.at(1) == "--discard") {
+        desk.show(); app.processEvents();
+        Paper *canvas = nullptr;
+        for (QWidget *widget : desk.findChildren<QWidget *>()) if ((canvas = dynamic_cast<Paper *>(widget))) break;
+        if (!canvas) return 25;
+        writeStroke(canvas, .2, .2);
+        QTest::qWait(850);
+        QTimer poll;
+        poll.setInterval(10);
+        QObject::connect(&poll, &QTimer::timeout, [&] {
+            if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget()))
+                box->button(QMessageBox::Discard)->click();
+        });
+        poll.start();
+        desk.close();
+        poll.stop();
+        const QDir root(RecoveryStore::defaultRootDirectory());
+        const bool removed = root.entryList({"*.recovery.json"}, QDir::Files).isEmpty();
+        if (removed) { fprintf(stdout, "DISCARD_OK\n"); fflush(stdout); return 0; }
+        return 24;
+    }
+    if (args.at(1) == "--writer") {
+        desk.show();
+        app.processEvents();
+        auto pages = [&] {
+            QList<Paper *> result;
+            for (QWidget *widget : desk.findChildren<QWidget *>())
+                if (auto *candidate = dynamic_cast<Paper *>(widget)) result.append(candidate);
+            return result;
+        };
+        writeStroke(pages().first(), .21, .22);
+        clickAction(desk, "添加下一页");
+        writeStroke(pages().last(), .31, .35);
+        const QString savedPath = args.at(2);
+        if (!saveThroughUi(desk, savedPath)) return 21;
+        // Keep generating UI events on page two. The bounded checkpoint timer must fire.
+        QElapsedTimer elapsed; elapsed.start();
+        while (elapsed.elapsed() < 1400) {
+            writeStroke(pages().at(1), .41, .47);
+            QThread::msleep(25);
+        }
+        clickAction(desk, "添加下一页");
+        writeStroke(pages().last(), .51, .57);
+        QElapsedTimer checkpointDeadline; checkpointDeadline.start();
+        bool confirmedSnapshot = false;
+        const QString recoveryRoot = RecoveryStore::defaultRootDirectory();
+        RecoveryStore store(recoveryRoot);
+        while (checkpointDeadline.elapsed() < 5000 && !confirmedSnapshot) {
+            const QDir recoveryDirectory(recoveryRoot);
+            for (const QString &name : recoveryDirectory.entryList({"*.recovery.json"}, QDir::Files)) {
+                const QString file = recoveryDirectory.absoluteFilePath(name);
+                Notebook snapshot;
+                if (!store.read(file, &snapshot)) continue;
+                if (snapshot.pages.size() == 3 && snapshot.pages[0].strokes.size() == 1 &&
+                    snapshot.pages[1].strokes.size() >= 2 && !snapshot.pages[2].strokes.isEmpty()) {
+                    confirmedSnapshot = true;
+                    break;
+                }
+            }
+            if (!confirmedSnapshot) { app.processEvents(); QThread::msleep(20); }
+        }
+        if (!confirmedSnapshot) return 22;
+        fprintf(stdout, "WRITER_READY\n"); fflush(stdout);
+        return app.exec();
+    }
+
+    QTimer poll;
+    poll.setInterval(10);
+    bool restored = false;
+    QObject::connect(&poll, &QTimer::timeout, [&] {
+        if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+            box->button(QMessageBox::Yes)->click();
+            QTimer::singleShot(100, &desk, [&] {
+                QList<Paper *> pages;
+                for (QWidget *widget : desk.findChildren<QWidget *>())
+                    if (auto *candidate = dynamic_cast<Paper *>(widget)) pages.append(candidate);
+                if (pages.size() != 3 || pages[0]->strokes.size() != 1 || pages[1]->strokes.size() < 2 || pages[2]->strokes.isEmpty()) return;
+                if (!desk.windowTitle().contains("恢复")) return;
+                writeStroke(pages[2], .72, .68);
+                if (pages[2]->strokes.size() < 2) return;
+                clickAction(desk, "保存笔记…");
+                restored = true;
+                fprintf(stdout, "RECOVERED_READY\n"); fflush(stdout);
+                app.quit();
+            });
+            poll.stop();
+        }
+    });
+    poll.start();
+    desk.show();
+    app.processEvents();
+    return app.exec() == 0 && restored ? 0 : 23;
+}
+
+int main(int argc, char **argv) {
+    QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+    QApplication app(argc, argv);
+    app.setOrganizationName("InkMateRecoveryTest");
+    app.setApplicationName("InkMateRecoveryTest");
+    const QStringList args = app.arguments();
+    if (args.size() > 1 && (args.at(1) == "--writer" || args.at(1) == "--recover" || args.at(1) == "--discard")) return childMain(app, args);
+
+    QTemporaryDir temporary;
+    check(temporary.isValid(), "isolated process test directory exists");
+    const QString recoveryDir = temporary.filePath("profile/recovery");
+    RecoveryStore isolated(recoveryDir);
+    check(isolated.acquire(isolated.checkpointPath("fresh", "first-session")) != nullptr,
+          "a checkpoint lock can be acquired before the recovery directory exists");
+    const QString savedPath = temporary.filePath("lesson.inkmate");
+    QProcess writer;
+    writer.setProcessChannelMode(QProcess::MergedChannels);
+    auto env = QProcessEnvironment::systemEnvironment();
+    env.insert("INKMATE_RECOVERY_DIR", recoveryDir);
+    env.insert("HOME", temporary.filePath("home"));
+    env.insert("QT_QPA_PLATFORM", "offscreen");
+    writer.setProcessEnvironment(env);
+    writer.setProgram(QCoreApplication::applicationFilePath());
+    writer.setArguments({"--writer", savedPath});
+    writer.start();
+    check(writer.waitForStarted() && writer.waitForReadyRead(15000), "writer process starts in an isolated profile");
+    while (!writer.canReadLine() && writer.waitForReadyRead(15000)) {}
+    QByteArray writerOutput;
+    QElapsedTimer readyDeadline; readyDeadline.start();
+    while (!writerOutput.contains("WRITER_READY") && readyDeadline.elapsed() < 20000 && writer.state() != QProcess::NotRunning) {
+        if (writer.canReadLine()) writerOutput += writer.readLine();
+        else writer.waitForReadyRead(500);
+    }
+    writerOutput += writer.readAllStandardOutput();
+    if (!writerOutput.contains("WRITER_READY")) qCritical().noquote() << "writer stdout:" << writerOutput << "exit:" << writer.exitCode();
+    check(writerOutput.contains("WRITER_READY"), "UI save and bounded multi-page checkpoint complete before termination");
+    check(QFileInfo::exists(savedPath), "portable notebook was saved through the normal UI action");
+    check(isolated.pending().isEmpty(), "a second process cannot claim or discard the live writer checkpoint");
+    writer.kill();
+    check(writer.waitForFinished(10000), "only the spawned writer process is terminated");
+
+    QProcess recovery;
+    recovery.setProcessChannelMode(QProcess::MergedChannels);
+    recovery.setProcessEnvironment(env);
+    recovery.setProgram(QCoreApplication::applicationFilePath());
+    recovery.setArguments({"--recover"});
+    recovery.start();
+    check(recovery.waitForStarted(), "fresh process starts in the isolated profile");
+    QByteArray recoveryOutput;
+    QElapsedTimer recoveryDeadline; recoveryDeadline.start();
+    while (!recoveryOutput.contains("RECOVERED_READY") && recoveryDeadline.elapsed() < 15000 && recovery.state() != QProcess::NotRunning) {
+        if (recovery.canReadLine()) recoveryOutput += recovery.readLine();
+        else recovery.waitForReadyRead(500);
+    }
+    recoveryOutput += recovery.readAllStandardOutput();
+    if (!recoveryOutput.contains("RECOVERED_READY") && recovery.state() != QProcess::NotRunning) { recovery.kill(); recovery.waitForFinished(5000); }
+    check(recoveryOutput.contains("RECOVERED_READY"), "fresh process restores the confirmed checkpoint through the normal UI");
+    check(recovery.waitForFinished(5000), "restored UI saves and exits normally");
+    check(recovery.exitCode() == 0 && recoveryOutput.contains("RECOVERED_READY"),
+          "reopened window preserves page order, ink, and save editability after SIGKILL");
+
+    QProcess discard;
+    discard.setProcessChannelMode(QProcess::MergedChannels);
+    discard.setProcessEnvironment(env);
+    discard.setProgram(QCoreApplication::applicationFilePath());
+    discard.setArguments({"--discard"});
+    discard.start();
+    check(discard.waitForStarted() && discard.waitForFinished(10000), "discard flow runs in its own UI process");
+    check(discard.exitCode() == 0 && discard.readAllStandardOutput().contains("DISCARD_OK"),
+          "explicit discard removes its own recovery checkpoint without recreating it on close");
+    return 0;
+}
