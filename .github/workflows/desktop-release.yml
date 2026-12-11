@@ -112,14 +112,14 @@ jobs:
             echo "| $(basename assets/inkmate-macos-arm64-${GITHUB_REF_NAME}.dmg) | ${macos_os} | Open DMG, drag InkMatePrototype.app to Applications, then open it. |"
             echo "| $(basename assets/inkmate-windows-x64-${GITHUB_REF_NAME}.zip) | ${windows_x64_os} | Extract and run Install-InkMate.ps1 from the InkMate folder in PowerShell; launch from Start Menu. |"
             echo "| $(basename assets/inkmate-windows-arm64-${GITHUB_REF_NAME}.zip) | ${windows_arm64_os} | Extract and run Install-InkMate.ps1 from the InkMate folder in PowerShell; launch from Start Menu. |"
-            echo "| ${ubuntu_x64_asset} | ${ubuntu_x64_os} | Run `sudo dpkg -i ./${ubuntu_x64_asset}`; launch from the app menu or with `inkmate`. |"
-            echo "| ${ubuntu_arm64_asset} | ${ubuntu_arm64_os} | Run `sudo dpkg -i ./${ubuntu_arm64_asset}`; launch from the app menu or with `inkmate`. |"
+            printf '| %s | %s | Run `sudo dpkg -i ./%s`; launch from the app menu or with `inkmate`. |\n' "$ubuntu_x64_asset" "$ubuntu_x64_os" "$ubuntu_x64_asset"
+            printf '| %s | %s | Run `sudo dpkg -i ./%s`; launch from the app menu or with `inkmate`. |\n' "$ubuntu_arm64_asset" "$ubuntu_arm64_os" "$ubuntu_arm64_asset"
             echo
             echo "### Validation jobs"
             echo
-            echo "- macOS: `validate-installed-dmg` — copied app, clean profile, outbound network denied, active-stroke local OCR."
-            echo "- Windows x64 and ARM64: `validate-installed-offline-ocr` — per-user install on native runners, app and private Python network blocked, active-stroke local OCR."
-            echo "- Ubuntu x64 and ARM64: `Offline install and installed-app OCR acceptance` — install the .deb in a network-isolated runtime container and verify active-stroke local OCR."
+            echo '- macOS: `validate-installed-dmg` — copied app, clean profile, outbound network denied, active-stroke local OCR.'
+            echo '- Windows x64 and ARM64: `validate-installed-offline-ocr` — per-user install on native runners, app and private Python network blocked, active-stroke local OCR.'
+            echo '- Ubuntu x64 and ARM64: `Offline install and installed-app OCR acceptance` — install the .deb in a network-isolated runtime container and verify active-stroke local OCR.'
             echo "- Workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
             echo
             echo "### Device input"
