@@ -175,16 +175,27 @@ void Paper::mouseReleaseEvent(QMouseEvent *e) {
 }
 void Paper::tabletEvent(QTabletEvent *e) {
     e->accept();
-    if (e->type()==QEvent::TabletPress && e->button()==Qt::RightButton && !down) {
-        if (paletteRequested) paletteRequested(e->globalPosition().toPoint());
+    if (e->button()==Qt::RightButton) {
+        if (e->type()==QEvent::TabletPress) tabletMenuPressed = !down;
+        if (e->type()==QEvent::TabletRelease) {
+            const bool showMenu = tabletMenuPressed && !down;
+            tabletMenuPressed = false;
+            tabletMenuReleased.start();
+            if (showMenu && paletteRequested) paletteRequested(e->globalPosition().toPoint());
+        }
         return;
     }
+    if (e->type()!=QEvent::TabletMove && e->button()!=Qt::LeftButton) return;
     if (e->type()==QEvent::TabletMove && !down) return;
     inputStatus=QString("笔  ·  压感 %1  ·  倾角 %2°, %3°").arg(e->pressure(),0,'f',2).arg(e->xTilt()).arg(e->yTilt());
     apply(e->type(),e->position(),{{},e->timestamp(),e->pressure(),{e->xTilt(),e->yTilt()},e->buttons()},
           e->pointerType()==QPointingDevice::PointerType::Eraser);
 }
 void Paper::contextMenuEvent(QContextMenuEvent *e) {
-    if (paletteRequested) paletteRequested(e->globalPos());
     e->accept();
+    // Some tablet drivers also deliver a mouse context event for the same barrel click.
+    if (e->reason()==QContextMenuEvent::Mouse &&
+        (down || tabletMenuPressed || (tabletMenuReleased.isValid() &&
+         tabletMenuReleased.elapsed()<QApplication::doubleClickInterval()))) return;
+    if (paletteRequested) paletteRequested(e->globalPos());
 }

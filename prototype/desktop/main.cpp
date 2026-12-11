@@ -81,9 +81,10 @@ public:
         redoAction=tools->addAction("重做"); redoAction->setShortcut(QKeySequence::Redo);
         connect(undoAction,&QAction::triggered,paper,&Paper::undo);
         connect(redoAction,&QAction::triggered,paper,&Paper::redo);
-        paper->paletteRequested=[this](QPoint at){
-            QMenu palette(this);
-            palette.addActions(implements); palette.exec(at);
+        auto palette = new QMenu(this);
+        palette->addActions(implements);
+        paper->paletteRequested=[palette](QPoint at){
+            if (!palette->isVisible()) palette->popup(at);
         };
 
         auto desk=new QWidget; desk->setObjectName("desk"); setCentralWidget(desk);

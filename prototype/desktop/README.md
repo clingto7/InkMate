@@ -2,6 +2,18 @@
 
 在本机用 Qt 6 构建并运行 `./run.command`。OCR 进程使用 RapidOCR 和 ONNX Runtime。可用 `uv venv --python 3.11 .venv` 和 `uv pip install --python .venv rapidocr==3.10.1 onnxruntime==1.32.0` 准备独立环境。配置 CMake 时传入 `-DINKMATE_OCR_PYTHON=/absolute/path/to/python`，或启动应用时设置同名环境变量。
 
+## 在 macOS 切换 Deco 01 V3 驱动
+
+在 Finder 中双击 [tablet-driver.command](../../tools/tablet-driver.command)，输入 `1` 切到 XPPen，输入 `2` 切到 OpenTabletDriver。在仓库根目录也可以运行以下命令。
+
+```sh
+./tools/tablet-driver.command status
+./tools/tablet-driver.command otd
+./tools/tablet-driver.command official
+```
+
+工具在当前登录会话中先退出另一套驱动及其后台程序。启动 OpenTabletDriver 时，它会核对当次驱动日志中的设备型号。首次使用需要在 macOS 授予 OpenTabletDriver 输入监控和辅助功能权限。切换失败时，工具会尝试恢复原驱动。`status` 显示两套驱动各自运行的进程。两套按键配置独立保存。这是本机开发测试的切换方式，上游处理多驱动冲突时建议卸载其他驱动。[OpenTabletDriver FAQ](https://opentabletdriver.net/Wiki/FAQ/General)
+
 ## Agent 读取画布
 
 打开原型后，把指针停在窗口底部的笔迹状态上即可看到会话 PID。用同一个可执行文件读取或订阅该会话。在 macOS 上，可执行文件位于应用包的 `Contents/MacOS/InkMatePrototype`。

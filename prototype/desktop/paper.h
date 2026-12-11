@@ -61,6 +61,8 @@ private:
     QPolygonF lasso;
     QPointF lastPos;
     bool down = false;
+    bool tabletMenuPressed = false;
+    QElapsedTimer tabletMenuReleased;
     bool erased = false;
     int nextId = 1;
 };
