@@ -34,6 +34,11 @@ static QString shortcutSettingKey(const QAction *action) {
     return "shortcuts/" + action->objectName();
 }
 
+static QList<QPolygonF> offlineEquationSample() {
+    return {{{.13,.22},{.145,.25},{.16,.22}},{{.16,.22},{.14,.28},{.13,.285}},
+        {{.19,.233},{.225,.233}},{{.19,.249},{.225,.249}},{{.253,.222},{.283,.258}},{{.282,.222},{.251,.26}}};
+}
+
 static void updateShortcutPresentation(QAction *action) {
     const QString sequence = action->shortcut().toString(QKeySequence::NativeText);
     const QString label = action->text();
@@ -816,8 +821,7 @@ static int verifyOfflineOcr(QApplication &app, Desk &desk) {
         while(subscription.canReadLine()) latest=QJsonDocument::fromJson(subscription.readLine()).object();
     };
     auto point=[&](QPointF n){const auto r=paper->inkArea();return QPointF(r.left()+n.x()*r.width(),r.top()+n.y()*r.height());};
-    const QList<QPolygonF> sample={{{.13,.22},{.145,.25},{.16,.22}},{{.16,.22},{.14,.28},{.13,.285}},
-        {{.19,.233},{.225,.233}},{{.19,.249},{.225,.249}},{{.253,.222},{.283,.258}},{{.282,.222},{.251,.26}}};
+    const auto sample=offlineEquationSample();
     auto mouse=[&](QEvent::Type type,QPointF normalized,Qt::MouseButton button,Qt::MouseButtons buttons){
         const auto at=point(normalized);
         QMouseEvent event(type,at,paper->mapToGlobal(at.toPoint()),button,buttons,Qt::NoModifier);
@@ -888,6 +892,32 @@ static int verifyClassroomNotebook(QApplication &app, Desk &desk, const QString 
         std::puts(QJsonDocument(evidence).toJson(QJsonDocument::Compact).constData());
         return ok ? 0 : 1;
     };
+    auto boundedOcrEvidence=[&](const QJsonObject &snapshot) {
+        const auto ocr=snapshot.value("ocr").toObject();
+        QJsonArray strokeIds;
+        for(const auto &stroke:snapshot.value("strokes").toArray()) {
+            if(strokeIds.size()>=16) break;
+            strokeIds.append(stroke.toObject().value("id"));
+        }
+        evidence.insert("ocrStatus",ocr.value("status"));
+        evidence.insert("ocrRevision",ocr.value("revision"));
+        evidence.insert("canvasRevision",snapshot.value("revision"));
+        evidence.insert("ocrError",ocr.value("error").toString().left(240));
+        evidence.insert("ocrStrokeIds",strokeIds);
+        evidence.insert("ocrLineCount",qMin(ocr.value("lines").toArray().size(),16));
+        QStringList lineSummaries;
+        for(const auto &row:ocr.value("lines").toArray()) {
+            if(lineSummaries.size()>=8) break;
+            const auto line=row.toObject();
+            QStringList ids;
+            for(const auto &id:line.value("strokeIds").toArray()) {
+                if(ids.size()>=16) break;
+                ids.append(QString::number(id.toInt()));
+            }
+            lineSummaries.append(QString("%1:%2").arg(ids.join(","),line.value("text").toString().left(80)));
+        }
+        evidence.insert("ocrLines",lineSummaries.join(" | "));
+    };
     auto action=[&](const QString &name)->QAction* {
         for(auto *candidate:desk.findChildren<QAction*>()) if(candidate->text()==name) return candidate;
         return nullptr;
@@ -927,15 +957,26 @@ static int verifyClassroomNotebook(QApplication &app, Desk &desk, const QString 
     if(pages.size()!=2 || pages.first()->pageMillimeters!=QSizeF(297,210) || pages.last()->pageMillimeters!=QSizeF(297,210))
         return finish(false,"new independent notebook did not create two A4 landscape pages");
     auto *second=pages.last(); second->setFocus(); app.processEvents();
+    const QString firstPageId=first->property("pageId").toString();
+    const QString secondPageId=second->property("pageId").toString();
+    auto idsFor=[](const Paper *page) {
+        QList<int> ids; for(const auto &stroke:page->strokes) ids.append(stroke.id); return ids;
+    };
     auto *pen=action("钢笔"); auto *marker=action("荧光笔");
     if(!pen || !marker) return finish(false,"public brush actions are missing");
-    pen->trigger(); draw(first,{{.15,.22},{.18,.25},{.21,.22}});
+    pen->trigger();
+    for(const auto &stroke:offlineEquationSample()) draw(first,stroke);
     marker->trigger(); draw(second,{{.15,.32},{.21,.32}});
-    if(first->strokes.size()!=1 || second->strokes.size()!=1 || first->strokes.first().tool!=Tool::Pen ||
-       second->strokes.first().tool!=Tool::Marker || first->strokes.first().brush.color==second->strokes.first().brush.color)
+    if(first->strokes.size()!=6 || second->strokes.size()!=1 || first->strokes.first().tool!=Tool::Pen ||
+       second->strokes.first().tool!=Tool::Marker ||
+       first->strokes.first().brush.color==second->strokes.first().brush.color)
         return finish(false,"switching the public brush action did not create distinct page ink");
     if(auto *undo=action("撤销")) undo->trigger(); else return finish(false,"undo action not found");
-    if(!second->strokes.isEmpty() || first->strokes.size()!=1) return finish(false,"undo did not affect only the active page");
+    if(!second->strokes.isEmpty() || first->strokes.size()!=6 || second->canRedo()==false)
+        return finish(false,"undo did not affect only the active page");
+    if(auto *redo=action("重做")) redo->trigger(); else return finish(false,"redo action not found");
+    if(second->strokes.size()!=1 || second->strokes.first().tool!=Tool::Marker || first->strokes.size()!=6)
+        return finish(false,"redo did not restore only the active page");
     second->setFocus();
     auto *activeWindow=desk.windowHandle();
     if(activeWindow) activeWindow->requestActivate();
@@ -964,6 +1005,8 @@ static int verifyClassroomNotebook(QApplication &app, Desk &desk, const QString 
     poll.start(); paperSettings->trigger(); poll.stop();
     if(!configured || second->paperStyle!="grid" || second->gridSpacing!=6.5 || first->paperStyle!="blank")
         return finish(false,"paper settings did not apply only to page two");
+    const auto expectedFirstInk=first->readStrokes(idsFor(first));
+    const auto expectedSecondInk=second->readStrokes(idsFor(second));
     const QString notebookPath=QDir(root).filePath("classroom.inkmate");
     auto fileAction=[&](const QString &label){
         bool selected=false; QElapsedTimer fileDialogDeadline; fileDialogDeadline.start(); QTimer dialogPoll; dialogPoll.setInterval(10);
@@ -985,35 +1028,67 @@ static int verifyClassroomNotebook(QApplication &app, Desk &desk, const QString 
     if(!saved.open(QIODevice::ReadOnly)) return finish(false,"saved notebook cannot be read");
     beforeOpen=QJsonDocument::fromJson(saved.readAll()).object(); saved.close();
     if(beforeOpen.value("pages").toArray().size()!=2) return finish(false,"saved notebook does not contain two pages");
+    auto savedPageInk=[&](const QString &id) {
+        for(const auto &page:beforeOpen.value("pages").toArray()) {
+            const auto object=page.toObject(); if(object.value("id").toString()!=id) continue;
+            QJsonArray strokes; for(const auto &stroke:object.value("strokes").toArray()) strokes.append(stroke);
+            return strokes;
+        }
+        return QJsonArray{};
+    };
+    if(savedPageInk(firstPageId)!=expectedFirstInk || savedPageInk(secondPageId)!=expectedSecondInk)
+        return finish(false,"saved notebook changed stroke identity or sample data");
     const bool opened=fileAction("打开笔记…");
     if(!opened) return finish(false,"open through the public UI did not select the saved notebook");
     pages.clear(); for(auto *widget:desk.findChildren<QWidget*>()) if(auto *page=dynamic_cast<Paper*>(widget)) pages.append(page);
     if(pages.size()!=2) return finish(false,"reopened notebook lost its second page");
     first=pages.first(); second=pages.last();
-    if(first->paperStyle!="blank" || second->paperStyle!="grid" || second->gridSpacing!=6.5 ||
-       first->strokes.size()!=1 || second->strokes.size()!=1 || second->strokes.first().tool!=Tool::Pen)
+    const auto reopenedFirstInk=first->readStrokes(idsFor(first));
+    const auto reopenedSecondInk=second->readStrokes(idsFor(second));
+    if(first->property("pageId").toString()!=firstPageId || second->property("pageId").toString()!=secondPageId ||
+       first->paperStyle!="blank" || second->paperStyle!="grid" || second->gridSpacing!=6.5 ||
+       reopenedFirstInk!=expectedFirstInk || reopenedSecondInk!=expectedSecondInk ||
+       second->strokes.size()!=2 || second->strokes[0].tool!=Tool::Marker || second->strokes[1].tool!=Tool::Pen)
         return finish(false,"reopen did not restore paper settings and per-stroke ink");
+    auto sameInk=[](const QJsonArray &actual,const QJsonArray &expected) { return actual==expected; };
     delete subscriber;
     subscriber=subscribe();
     if(!subscriber->waitForConnected(3000)) return finish(false,"fresh local context subscription failed after reopening");
     QJsonObject latest; QElapsedTimer ocrWait; ocrWait.start();
+    QSet<int> expectedIds;
+    for(const auto &stroke:expectedFirstInk) expectedIds.insert(stroke.toObject().value("id").toInt());
+    auto latestStrokeIds=[](const QJsonArray &strokes) {
+        QSet<int> ids; for(const auto &stroke:strokes) ids.insert(stroke.toObject().value("id").toInt()); return ids;
+    };
     while(ocrWait.elapsed()<30000) {
         app.processEvents(); while(subscriber->canReadLine()) latest=QJsonDocument::fromJson(subscriber->readLine()).object();
         const auto ocr=latest.value("ocr").toObject(); const auto lines=ocr.value("lines").toArray();
         const auto snapshotStrokes=latest.value("strokes").toArray();
-        const bool activeReopenedPage=snapshotStrokes.size()==first->strokes.size() &&
-            !snapshotStrokes.isEmpty() && snapshotStrokes.first().toObject().value("id").toInt()==first->strokes.first().id;
+        bool matchingPageInk=snapshotStrokes.size()==expectedFirstInk.size();
+        matchingPageInk=matchingPageInk && latestStrokeIds(snapshotStrokes)==expectedIds;
+        const auto acceptedLine=std::find_if(lines.cbegin(),lines.cend(),[&](const QJsonValue &row){
+            const auto line=row.toObject(); const auto lineIds=line.value("strokeIds").toArray();
+            if(lineIds.size()!=expectedIds.size()) return false;
+            QSet<int> anchorIds; for(const auto &id:lineIds) anchorIds.insert(id.toInt());
+            return anchorIds==expectedIds && !line.value("text").toString().trimmed().isEmpty();
+        });
+        const bool activeReopenedPage=latest.value("pageId").toString()==firstPageId && matchingPageInk;
         if(activeReopenedPage && ocr.value("revision").toInt()==latest.value("revision").toInt() &&
-           ocr.value("status")=="current" && !lines.isEmpty() &&
-           !lines.first().toObject().value("text").toString().trimmed().isEmpty()) {
-            evidence.insert("ocrStatus",ocr.value("status")); evidence.insert("ocrText",lines.first().toObject().value("text"));
-            evidence.insert("ocrRevision",ocr.value("revision")); evidence.insert("canvasRevision",latest.value("revision"));
-            evidence.insert("activeReopenedPage",true); break;
+           ocr.value("status")=="current" && acceptedLine!=lines.cend()) {
+            QStringList ids; QString transcript;
+            for(const auto &stroke:expectedFirstInk) ids.append(QString::number(stroke.toObject().value("id").toInt()));
+            transcript=acceptedLine->toObject().value("text").toString().trimmed();
+            evidence.insert("ocrText",transcript);
+            evidence.insert("ocrPageId",latest.value("pageId")); evidence.insert("ocrStrokeIds",ids.join(","));
+            evidence.insert("activeReopenedPage",true); boundedOcrEvidence(latest); break;
         }
-        if(ocr.value("status")=="error") return finish(false,ocr.value("error").toString());
+        if(ocr.value("status")=="error") { boundedOcrEvidence(latest); return finish(false,ocr.value("error").toString()); }
         QThread::msleep(10);
     }
-    if(!evidence.contains("ocrStatus")) return finish(false,"active page OCR did not converge after reopening");
+    if(!evidence.contains("ocrText")) { boundedOcrEvidence(latest); return finish(false,"active page OCR did not converge after reopening"); }
+    if(!sameInk(second->readStrokes(idsFor(second)),reopenedSecondInk) ||
+       !sameInk(first->readStrokes(idsFor(first)),reopenedFirstInk))
+        return finish(false,"reopen changed stroke identity or sample data");
     evidence.insert("pages",2); evidence.insert("reopened",true); evidence.insert("paperSettingsRestored",true);
     evidence.insert("inkRestored",true); evidence.insert("shortcut","P"); evidence.insert("settingsIsolated",true);
     evidence.insert("notebook",QFileInfo(notebookPath).fileName());
