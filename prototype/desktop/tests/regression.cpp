@@ -85,8 +85,7 @@ int main(int argc, char **argv) {
     };
 
     QMenu *palette = nullptr;
-    for (auto *menu : desk.findChildren<QMenu *>())
-        if (!menu->actions().isEmpty() && menu->actions().first()->text() == "钢笔") palette = menu;
+    palette = desk.findChild<QMenu *>("tabletToolPalette");
     verify(palette != nullptr, "one reusable tool palette exists");
     int opens = 0;
     QObject::connect(palette, &QMenu::aboutToShow, [&] { ++opens; });
@@ -150,7 +149,6 @@ int main(int argc, char **argv) {
     };
     settle(6);
     auto lines = [&] { return latest.value("ocr").toObject().value("lines").toArray(); };
-    qInfo() << "initial OCR status" << latest.value("ocr").toObject();
     verify(lines().size() == 1 && !lines()[0].toObject().value("text").toString().isEmpty(),
            "real local OCR transcribes the example at startup");
     qInfo().noquote() << "seed recognition:" << lines()[0].toObject().value("text").toString();

@@ -49,7 +49,7 @@ void LiveContext::setPaper(Paper *canvas) {
         worker.kill(); worker.waitForFinished(1000);
     }
     worker.readAllStandardOutput(); worker.readAllStandardError();
-    paper = canvas; revision = 0; recognizedRevision = 0; retryDelay.invalidate();
+    paper = canvas; revision = 0; recognizedRevision = 0; failure.clear(); retryDelay.invalidate();
     inkChanged();
 }
 

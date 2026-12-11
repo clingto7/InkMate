@@ -4,6 +4,16 @@
 #include <QScrollArea>
 #include <QUuid>
 
+static QString shortcutSettingKey(const QAction *action) {
+    return "shortcuts/" + action->objectName();
+}
+
+static void updateShortcutPresentation(QAction *action) {
+    const QString sequence = action->shortcut().toString(QKeySequence::NativeText);
+    const QString label = action->text();
+    action->setToolTip(sequence.isEmpty() ? label : label + " (" + sequence + ")");
+}
+
 // Desktop interaction prototype. Which arrangement keeps writing and margin discussion within reach?
 class Desk : public QMainWindow {
     Paper *paper = new Paper;
@@ -152,6 +162,9 @@ class Desk : public QMainWindow {
     }
 protected:
     void closeEvent(QCloseEvent *event) override { if(confirmDiscard()) event->accept(); else event->ignore(); }
+    QMap<QString, QAction*> shortcutActions;
+    QMenu *toolsMenu;
+    QAction *shortcutSettingsAction;
     QString prompt() const {
         if (activePaper->selection == QList<int>{1,2,3,4,5,6}) return "如果 x 增加 1，y 会怎样变化？";
         return "试着用一句话说说，圈出的这一处表达了什么？";
@@ -191,6 +204,50 @@ protected:
         discussion->show();
         updateThread(); question->setFocus();
     }
+    void editShortcuts() {
+        QDialog dialog(this);
+        dialog.setObjectName("shortcutDialog");
+        dialog.setWindowTitle("键盘快捷键");
+        auto *layout = new QVBoxLayout(&dialog);
+        auto *form = new QFormLayout;
+        QMap<QString, QKeySequenceEdit*> editors;
+        for (auto it=shortcutActions.cbegin(); it!=shortcutActions.cend(); ++it) {
+            auto *editor = new QKeySequenceEdit(it.value()->shortcut(), &dialog);
+            editor->setObjectName("shortcut_"+it.key());
+            editors.insert(it.key(), editor);
+            form->addRow(it.value()->text(), editor);
+        }
+        layout->addLayout(form);
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save|QDialogButtonBox::Cancel, &dialog);
+        if (auto *save=buttons->button(QDialogButtonBox::Save)) save->setObjectName("shortcutSave");
+        layout->addWidget(buttons);
+        connect(buttons,&QDialogButtonBox::rejected,&dialog,&QDialog::reject);
+        connect(buttons,&QDialogButtonBox::accepted,&dialog,[this,&dialog,editors]{
+            QMap<QKeySequence,QString> owners;
+            for (auto it=editors.cbegin(); it!=editors.cend(); ++it) {
+                const auto sequence=it.value()->keySequence();
+                if (sequence.isEmpty()) continue;
+                if (owners.contains(sequence)) {
+                    QMessageBox::warning(&dialog,"快捷键冲突",
+                        QString("%1 与 %2 使用了相同快捷键 %3。")
+                            .arg(shortcutActions.value(owners.value(sequence))->text(),
+                                 shortcutActions.value(it.key())->text(),
+                                 sequence.toString(QKeySequence::NativeText)));
+                    return;
+                }
+                owners.insert(sequence,it.key());
+            }
+            QSettings settings;
+            for (auto it=editors.cbegin(); it!=editors.cend(); ++it) {
+                QAction *action=shortcutActions.value(it.key());
+                action->setShortcut(it.value()->keySequence());
+                updateShortcutPresentation(action);
+                settings.setValue(shortcutSettingKey(action),action->shortcut().toString(QKeySequence::PortableText));
+            }
+            dialog.accept();
+        });
+        dialog.exec();
+    }
 protected:
     bool eventFilter(QObject *watched,QEvent *event) override {
         if(auto *canvas=dynamic_cast<Paper*>(watched)) {
@@ -219,23 +276,40 @@ public:
 
         tools->setMovable(false); addToolBar(tools);
         auto group = new QActionGroup(this);
-        auto addTool = [&](QString label,QString key,Tool mode) {
-            QAction *a=tools->addAction(label); a->setCheckable(true); a->setShortcut(QKeySequence(key));
-            a->setToolTip(label+" ("+key+")"); group->addAction(a); implements.append(a);
+        auto registerShortcut = [&](QAction *action,QString id,QString defaultKey) {
+            action->setObjectName("shortcut_"+id);
+            QSettings settings;
+            action->setShortcut(QKeySequence::fromString(
+                settings.value(shortcutSettingKey(action),defaultKey).toString(),QKeySequence::PortableText));
+            updateShortcutPresentation(action);
+            shortcutActions.insert(id,action);
+        };
+        auto addTool = [&](QString label,QString key,Tool mode,QString id) {
+            QAction *a=tools->addAction(label); a->setCheckable(true); registerShortcut(a,id,key);
+            group->addAction(a); implements.append(a);
             connect(a,&QAction::triggered,this,[this,mode]{for(auto *widget:pagesContainer->findChildren<QWidget*>()) if(auto *canvas=dynamic_cast<Paper*>(widget)) canvas->tool=mode;});
         };
-        addTool("钢笔","P",Tool::Pen); addTool("荧光笔","H",Tool::Marker);
-        addTool("整笔擦","E",Tool::Eraser); addTool("圈选","S",Tool::Lasso);
+        addTool("钢笔","P",Tool::Pen,"pen"); addTool("荧光笔","H",Tool::Marker,"marker");
+        addTool("整笔擦","E",Tool::Eraser,"eraser"); addTool("圈选","S",Tool::Lasso,"lasso");
         implements.first()->setChecked(true); tools->addSeparator();
-        undoAction=tools->addAction("撤销"); undoAction->setShortcut(QKeySequence::Undo);
-        redoAction=tools->addAction("重做"); redoAction->setShortcut(QKeySequence::Redo);
+        undoAction=tools->addAction("撤销"); registerShortcut(undoAction,"undo",QKeySequence(QKeySequence::Undo).toString(QKeySequence::PortableText));
+        redoAction=tools->addAction("重做"); registerShortcut(redoAction,"redo",QKeySequence(QKeySequence::Redo).toString(QKeySequence::PortableText));
         connect(undoAction,&QAction::triggered,this,[this]{activePaper->undo();});
         connect(redoAction,&QAction::triggered,this,[this]{activePaper->redo();});
         auto palette = new QMenu(this);
+        palette->setObjectName("tabletToolPalette");
         palette->addActions(implements);
         paper->paletteRequested=[palette](QPoint at){
             if (!palette->isVisible()) palette->popup(at);
         };
+
+        toolsMenu=menuBar()->addMenu("工具");
+        for (auto *action : implements) toolsMenu->addAction(action);
+        toolsMenu->addSeparator(); toolsMenu->addAction(undoAction); toolsMenu->addAction(redoAction);
+        toolsMenu->addSeparator();
+        shortcutSettingsAction=toolsMenu->addAction("设置快捷键…");
+        shortcutSettingsAction->setObjectName("shortcutSettings");
+        connect(shortcutSettingsAction,&QAction::triggered,this,&Desk::editShortcuts);
 
         auto desk=new QWidget; desk->setObjectName("desk"); setCentralWidget(desk);
         auto column=new QVBoxLayout(desk); column->setContentsMargins(22,16,22,10);
@@ -316,6 +390,7 @@ int main(int argc,char **argv) {
         return readAgentContext(cli.arguments().value(2),cli.arguments().at(1)=="--watch-context");
     }
     QApplication app(argc,argv);
+    app.setOrganizationName("InkMate");
     app.setApplicationName("墨伴");
     Desk desk; desk.show();
     return app.exec();
