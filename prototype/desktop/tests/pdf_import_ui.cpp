@@ -110,6 +110,7 @@ int main(int argc, char **argv) {
     app.setApplicationName("墨伴");
     QTemporaryDir temporary;
     verify(temporary.isValid(), "temporary acceptance directory is available");
+    qputenv("INKMATE_RECOVERY_DIR", QDir(temporary.path()).filePath("recovery").toLocal8Bit());
     const QString sourcePath = temporary.filePath("fresh-original.pdf");
     const QString notebookPath = temporary.filePath("portable-lecture.inkmate");
     const QString notebookInput = qEnvironmentVariable("INKMATE_PDF_NOTEBOOK_IN");
@@ -127,8 +128,9 @@ int main(int argc, char **argv) {
 
     QString notebookPathForTest;
     if (!notebookInput.isEmpty()) {
-        notebookPathForTest = notebookInput;
-        QFile input(notebookInput);
+        notebookPathForTest = temporary.filePath("transferred-candidate.inkmate");
+        verify(QFile::copy(notebookInput, notebookPathForTest), "transferred notebook is copied into the isolated test directory");
+        QFile input(notebookPathForTest);
         verify(input.open(QIODevice::ReadOnly), "cross-machine notebook file can be read");
         const auto imported = Notebook::fromJson(QJsonDocument::fromJson(input.readAll()).object());
         verify(imported && !imported->embeddedPdf.isEmpty(), "cross-machine notebook embeds the lecture PDF");
@@ -170,7 +172,9 @@ int main(int argc, char **argv) {
 
     QFile portableFile(notebookPathForTest);
     verify(portableFile.open(QIODevice::ReadOnly), "saved portable notebook can be read");
-    auto expected = Notebook::fromJson(QJsonDocument::fromJson(portableFile.readAll()).object());
+    const QByteArray portableBytes = portableFile.readAll();
+    portableFile.close();
+    auto expected = Notebook::fromJson(QJsonDocument::fromJson(portableBytes).object());
     verify(expected && expected->embeddedPdf == source && expected->pages.size() == (notebookInput.isEmpty() ? 5 : 4),
            "notebook contains the exact original PDF bytes and page-source mappings");
 
@@ -207,6 +211,61 @@ int main(int argc, char **argv) {
         }
     }
     verify(pages.size() == expected->pages.size(), "all lecture pages are present after open");
+
+    Paper *navigationPage = pages.first();
+    const QSize beforeZoomSize = navigationPage->size();
+    const QByteArray beforeZoomBase = navigationPage->sourcePagePng;
+    const QString beforeZoomPageId = navigationPage->property("pageId").toString();
+    const QPoint zoomPoint = navigationPage->rect().center();
+    const QPoint zoomGlobal = navigationPage->mapToGlobal(zoomPoint);
+    QWheelEvent pdfZoom(QPointF(zoomPoint), QPointF(zoomGlobal), {}, {0, 120}, Qt::NoButton,
+                        Qt::ControlModifier, Qt::ScrollUpdate, false);
+    QApplication::sendEvent(navigationPage, &pdfZoom);
+    app.processEvents();
+    verify(pdfZoom.isAccepted() && navigationPage->size() != beforeZoomSize,
+           "zoom navigation changes the displayed size of an embedded PDF page");
+    auto *fitPage = desk.findChild<QAction *>("fitPage");
+    verify(fitPage, "embedded PDF notebook exposes the fit-page navigation action");
+    fitPage->trigger();
+    app.processEvents();
+    verify(navigationPage->property("pageId").toString() == beforeZoomPageId &&
+           navigationPage->sourcePagePng == beforeZoomBase &&
+           navigationPage->property("sourcePdfPage").toInt() == expected->pages.first().sourcePdfPage,
+           "fit-page navigation keeps the embedded PDF background and source mapping attached");
+    if (!expected->pages.first().strokes.isEmpty())
+        verify(navigationPage->strokes.first().samples.first().page ==
+               expected->pages.first().strokes.first().samples.first().page,
+               "zoom and fit navigation preserve normalized PDF page ink");
+
+    auto rejectImportWithoutReplacing = [&](const QString &path, const QString &caseName) {
+        QString error;
+        const bool accepted = chooseFileDialog(desk, "导入 PDF 讲义…", path, &error);
+        verify(!accepted && !error.isEmpty(), (caseName + " is rejected with a visible import error").toUtf8().constData());
+        QList<Paper *> after;
+        for (const auto &expectedPage : expected->pages) {
+            Paper *canvas = nullptr;
+            for (auto *widget : desk.findChildren<QWidget *>())
+                if (auto *page = dynamic_cast<Paper *>(widget); page &&
+                    page->property("pageId").toString() == expectedPage.id) canvas = page;
+            verify(canvas && canvas->strokes.size() == expectedPage.strokes.size() &&
+                   canvas->property("sourcePdfPage").toInt() == expectedPage.sourcePdfPage,
+                   (caseName + " leaves the open notebook pages and ink unchanged").toUtf8().constData());
+            after.append(canvas);
+        }
+        verify(after.size() == pages.size(), (caseName + " leaves the current document open").toUtf8().constData());
+    };
+    const QString emptyPdfPath = temporary.filePath("empty.pdf");
+    QFile emptyPdf(emptyPdfPath);
+    verify(emptyPdf.open(QIODevice::WriteOnly), "empty PDF test file can be created");
+    emptyPdf.close();
+    rejectImportWithoutReplacing(emptyPdfPath, "empty PDF import");
+    const QString malformedPdfPath = temporary.filePath("malformed.pdf");
+    QFile malformedPdf(malformedPdfPath);
+    const QByteArray malformedBytes("%PDF-invalid\n");
+    verify(malformedPdf.open(QIODevice::WriteOnly) && malformedPdf.write(malformedBytes) == malformedBytes.size(),
+           "malformed PDF test file can be created");
+    malformedPdf.close();
+    rejectImportWithoutReplacing(malformedPdfPath, "malformed PDF import");
 
     if (qEnvironmentVariableIsSet("INKMATE_PDF_VERIFY_RECOVERY")) {
         QTemporaryDir recoveryDirectory;
