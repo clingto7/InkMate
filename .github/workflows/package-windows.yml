@@ -79,12 +79,19 @@ jobs:
           $site = Join-Path $runtime 'site-packages'
           New-Item -ItemType Directory -Force $wheelhouse, $site | Out-Null
           $python = (Get-Command python).Source
-          $env:INCLUDE = "$env:INCLUDE;$env:ProgramFiles(x86)/Windows Kits/10/Include/10.0.26100.0/ucrt;$env:ProgramFiles(x86)/Windows Kits/10/Include/10.0.26100.0/shared;$env:ProgramFiles(x86)/Windows Kits/10/Include/10.0.26100.0/um"
           $embedArch = if ('${{ matrix.arch }}' -eq 'arm64') { 'arm64' } else { 'amd64' }
           $embedUrl = "https://www.python.org/ftp/python/3.11.9/python-3.11.9-embed-$embedArch.zip"
           Invoke-WebRequest -Uri $embedUrl -OutFile "$runtime/python-embed.zip"
           Expand-Archive "$runtime/python-embed.zip" $runtime -Force
           Remove-Item "$runtime/python-embed.zip"
+          if ($arch -eq 'arm64') {
+            # CPython 3.11.9's ARM64 embed archive also includes the x64-only
+            # exception-handling runtime. Deploy the target toolchain's CRT.
+            Remove-Item "$runtime/vcruntime140_1.dll"
+            $crt = Get-ChildItem (Join-Path $env:VCToolsRedistDir 'arm64') -Directory -Filter 'Microsoft.VC*.CRT' | Select-Object -First 1
+            if (-not $crt) { throw 'Target ARM64 Visual C++ redistributable not found' }
+            Copy-Item (Join-Path $crt.FullName '*.dll') $runtime -Force
+          }
           $embedded = Join-Path $runtime 'python.exe'
           $pth = Join-Path $runtime 'python311._pth'
           if (-not (Test-Path $pth)) { throw 'Embeddable CPython python311._pth was not found' }
