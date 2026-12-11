@@ -235,6 +235,7 @@ int main(int argc, char **argv) {
     if (!editedPage) {
         for (auto *page : pages) if (page->property("sourcePdfPage").toInt() == 2) editedPage = page;
         verify(editedPage, "the rotated source page is available for annotation");
+        editedPage->brushAppearance = BrushAppearance{QColor("#d02070"), 5.5, false};
         editedPage->setFocus();
         const QRectF area = editedPage->inkArea();
         const QPoint start(qRound(area.left() + .31 * area.width()), qRound(area.top() + .68 * area.height()));
@@ -247,6 +248,7 @@ int main(int argc, char **argv) {
         verify(editedPage->strokes.size() == 1 && qAbs(first.x() - .31) < .01 && qAbs(first.y() - .68) < .01,
                "reopened PDF page accepts normalized editable ink within pointer rounding tolerance");
     } else {
+        editedPage->brushAppearance = BrushAppearance{QColor("#d02070"), 5.5, false};
         const auto originalStrokes = editedPage->strokes;
         const auto firstSample = originalStrokes.first().samples.first().page;
         QAction *eraser = nullptr;
@@ -273,6 +275,7 @@ int main(int argc, char **argv) {
         for (auto *candidate : desk.findChildren<QAction *>()) if (candidate->text() == "钢笔") pen = candidate;
         verify(pen, "pen tool remains available for continued editing");
         pen->trigger();
+        editedPage->brushAppearance = BrushAppearance{QColor("#d02070"), 5.5, false};
         editedPage->setFocus();
         const QRectF pageArea = editedPage->inkArea();
         const QPoint start(qRound(pageArea.left() + .52 * pageArea.width()), qRound(pageArea.top() + .52 * pageArea.height()));
@@ -296,6 +299,12 @@ int main(int argc, char **argv) {
     const auto edited = Notebook::fromJson(QJsonDocument::fromJson(editedBytes).object());
     verify(edited && edited->embeddedPdf == source && edited->pages.size() == 4,
            "save preserves the embedded PDF and all page-source mappings");
+    bool persistedBrush = false;
+    for (const auto &page : edited->pages) if (page.id == editedPage->property("pageId").toString() && !page.strokes.isEmpty()) {
+        const auto &brush = page.strokes.last().brush;
+        persistedBrush = brush.color == QColor("#d02070") && qAbs(brush.width - 5.5) < .001 && !brush.pressureSensitive;
+    }
+    verify(persistedBrush, "PDF notebook save preserves the new stroke's independent brush appearance");
     for (int i = 0; i < edited->pages.size(); ++i)
         verify(edited->pages[i].sourcePdfPage == expected->pages[i].sourcePdfPage &&
                edited->pages[i].strokes.size() == pages[i]->strokes.size(),

@@ -37,7 +37,7 @@ target_compile_definitions(InkMateBuildMetadata PRIVATE
     INKMATE_BUILD_CHANNEL="${INKMATE_BUILD_CHANNEL}"
 )
 
-set(INKMATE_DESK_SOURCES paper.cpp paperdialog.cpp livecontext.cpp privatepython.cpp pdfdocument.cpp recovery.cpp)
+set(INKMATE_DESK_SOURCES paper.cpp brush.cpp paperdialog.cpp livecontext.cpp privatepython.cpp pdfdocument.cpp recovery.cpp)
 
 add_executable(InkMatePrototype MACOSX_BUNDLE WIN32 main.cpp ${INKMATE_DESK_SOURCES})
 target_link_libraries(InkMatePrototype PRIVATE Qt6::Widgets Qt6::Network)
@@ -65,6 +65,11 @@ if(BUILD_TESTING)
     add_test(NAME desktop-regression COMMAND InkMateRegression)
     set_tests_properties(desktop-regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
+    add_executable(InkMateBrushesRegression tests/brushes.cpp paper.cpp brush.cpp)
+    target_link_libraries(InkMateBrushesRegression PRIVATE Qt6::Widgets Qt6::Test)
+    add_test(NAME desktop-brushes-regression COMMAND InkMateBrushesRegression)
+    set_tests_properties(desktop-brushes-regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
     add_executable(InkMateBuildMetadataTest tests/buildmetadata.cpp)
     target_link_libraries(InkMateBuildMetadataTest PRIVATE InkMateBuildMetadata)
     add_test(NAME build-metadata COMMAND InkMateBuildMetadataTest)
@@ -77,7 +82,7 @@ if(BUILD_TESTING)
     add_test(NAME desktop-shortcuts-regression COMMAND InkMateShortcutsRegression)
     set_tests_properties(desktop-shortcuts-regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
-    add_executable(InkMatePdfRegression tests/pdfdocument.cpp paper.cpp pdfdocument.cpp privatepython.cpp)
+    add_executable(InkMatePdfRegression tests/pdfdocument.cpp paper.cpp brush.cpp pdfdocument.cpp privatepython.cpp)
     set_target_properties(InkMatePdfRegression PROPERTIES AUTOMOC ON)
     target_link_libraries(InkMatePdfRegression PRIVATE Qt6::Widgets Qt6::Test)
     target_compile_definitions(InkMatePdfRegression PRIVATE OCR_PYTHON="${INKMATE_OCR_PYTHON}")
