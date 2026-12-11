@@ -23,6 +23,17 @@ INKMATE_OCR_PYTHON=/path/to/python ./tools/test-desktop.command
 ## 已安装应用讲义续写验收
 
 在已安装的墨伴应用上以 `--verify-classroom-lecture /path/to/lecture.inkmate /path/to/scratch` 启动，运行独立于 notebook smoke 的讲义续写流程。它先把输入笔记复制到 scratch，再通过正常打开、保存和 PDF 导出菜单操作副本；原文件不会被写入。书写第一笔后，scratch 中的 `classroom-verification.json` 会记录 `awaiting_network_cut`，应用等待最多 15 分钟。此时可用系统防火墙切断网络，再创建 scratch 下的 `continue` 文件让流程继续。结束后 JSON 会记录页面顺序、阅读器实际读到的 PDF 页数和尺寸、原讲义背景与输出页的顺序匹配、局部批注像素检查，以及可继续编辑的墨伴源笔记；输出 PDF 保存在 scratch 下的 `lecture-annotated.pdf`。验证模式使用 scratch 内的 INI 设置和恢复目录，并禁用原生文件对话框以便自动化；正常启动仍使用系统对话框。
+PDF UI 回归会在讲义第 3、4 页间插入两张笔记页、各写入一段推导并保存重开。设置 `INKMATE_INSERTED_NOTEBOOK_OUT=/path/to/six-page-candidate.inkmate` 会复制这份精确的六页保存文件，供后续导出与课堂验收复用。
+
+## 已安装应用的独立笔记课堂冒烟验收
+
+把已安装的 macOS `.app` 路径传给可选入口。它在临时 HOME、设置、缓存和恢复目录中启动该应用，使用正常窗口动作创建两页、换笔、撤销、用 `P` 快捷键、保存重开并检查纸面、笔迹和当前页 OCR。该入口要求包内 OCR Python 运行时存在，成功时 stdout 输出一行 JSON；Qt 和 OCR 诊断写到 stderr。
+
+```sh
+./tools/test-classroom-installed.command "/Applications/InkMatePrototype.app"
+```
+
+自动化使用鼠标事件和 Qt offscreen 窗口。它不启用网络封锁，也不验证 PDF 讲义流程、物理笔或数位板输入；这些结果须由对应的独立验收记录。
 
 ## 在 macOS 切换 Deco 01 V3 驱动
 
