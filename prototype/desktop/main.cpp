@@ -49,9 +49,6 @@ class Desk : public QMainWindow {
     bool spaceDown = false;
     bool panning = false;
     QPoint panPosition;
-    QPointF zoomAnchorGlobal;
-    QPointF zoomAnchorNormalized;
-    QPointer<Paper> zoomAnchorCanvas;
     qreal fitScale = 1.0;
     QString currentFile;
     bool loadingDocument = false;
@@ -110,16 +107,15 @@ class Desk : public QMainWindow {
         updatePageGeometry();
         scrollPageIntoView(target);
     }
-    void zoomPages(qreal factor, QPoint anchor) {
-        const QPointF globalAnchor=pagesView->viewport()->mapToGlobal(anchor);
+    void zoomPages(qreal factor, QPoint anchor, Paper *anchorCanvas, QPointF globalAnchor, QPointF normalized) {
         viewTransform.zoomBy(factor);
         updatePageGeometry();
         QApplication::sendPostedEvents(nullptr,QEvent::LayoutRequest);
-        if(zoomAnchorCanvas) {
-            const QRectF ink=zoomAnchorCanvas->inkArea();
-            const QPoint local(qRound(ink.left()+zoomAnchorNormalized.x()*ink.width()),qRound(ink.top()+zoomAnchorNormalized.y()*ink.height()));
-            const QPoint global=zoomAnchorCanvas->mapToGlobal(local);
-            const QPoint drift=global-zoomAnchorGlobal.toPoint();
+        if(anchorCanvas) {
+            const QRectF ink=anchorCanvas->inkArea();
+            const QPoint local(qRound(ink.left()+normalized.x()*ink.width()),qRound(ink.top()+normalized.y()*ink.height()));
+            const QPoint global=anchorCanvas->mapToGlobal(local);
+            const QPoint drift=global-globalAnchor.toPoint();
             pagesView->horizontalScrollBar()->setValue(pagesView->horizontalScrollBar()->value()+drift.x());
             pagesView->verticalScrollBar()->setValue(pagesView->verticalScrollBar()->value()+drift.y());
         }
@@ -154,10 +150,8 @@ class Desk : public QMainWindow {
                     : pagesView->viewport()->mapToGlobal(anchor);
                 const QPoint local=anchorCanvas->mapFromGlobal(globalPoint.toPoint());
                 const QRectF ink=anchorCanvas->inkArea();
-                zoomAnchorCanvas=anchorCanvas;
-                zoomAnchorGlobal=globalPoint;
-                zoomAnchorNormalized={(local.x()-ink.left())/ink.width(),(local.y()-ink.top())/ink.height()};
-                if(delta) zoomPages(std::pow(1.0015,delta),anchor);
+                const QPointF normalized{(local.x()-ink.left())/ink.width(),(local.y()-ink.top())/ink.height()};
+                if(delta) zoomPages(std::pow(1.0015,delta),anchor,anchorCanvas,globalPoint,normalized);
                 wheel->accept(); return true;
             }
         }
