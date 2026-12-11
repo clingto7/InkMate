@@ -69,17 +69,18 @@ jobs:
             if ($commit -ne $env:GITHUB_SHA) { throw "Installed package commit mismatch: $commit" }
             if ($channel -ne 'preview') { throw "Installed package is not preview channel: $channel" }
             if (-not (Test-Path $runtimeVersionsPath)) { throw 'Installed private runtime version manifest is missing' }
-            $runtimeVersions = Get-Content $runtimeVersionsPath -Raw
+            $runtimeVersions = @(Get-Content $runtimeVersionsPath)
             foreach ($expected in @('rapidocr=3.10.1', 'onnxruntime=1.32.0', 'pypdfium2=5.15.2', 'architecture=AMD64')) {
-              if ($runtimeVersions -notmatch ('(?m)^' + [regex]::Escape($expected) + '$')) { throw "Installed private runtime version mismatch: $expected" }
+              if ($runtimeVersions -cnotcontains $expected) { throw "Installed private runtime version mismatch: $expected" }
             }
-            if ($runtimeVersions -notmatch '(?m)^runtime=Python 3\.11\.9$') { throw 'Installed private Python version was not 3.11.9' }
+            if ($runtimeVersions -cnotcontains 'runtime=Python 3.11.9') { throw 'Installed private Python version was not 3.11.9' }
             if (-not (Test-Path $fixture) -or (Get-Item $fixture).Length -ne 40248) { throw 'Provenanced six-page fixture is missing or has the wrong size' }
             $fixtureHash = (Get-FileHash $fixture -Algorithm SHA256).Hash.ToLowerInvariant()
             if ($fixtureHash -ne '3cd9de3b648bad935039514190b16b1bac98f05e8b9a5ab495dfa5a968f90726') { throw "Fixture provenance hash mismatch: $fixtureHash" }
 
             # Start the installed GUI normally and wait for its first-ink marker before cutting network.
             $arguments = @('--verify-classroom-lecture', "`"$fixture`"", "`"$scratch`"")
+            $env:INKMATE_REQUIRE_BUNDLED_OCR = '1'
             $process = Start-Process -FilePath $installed -ArgumentList $arguments -PassThru -WorkingDirectory (Join-Path $installRoot 'bin') -RedirectStandardOutput $stdout -RedirectStandardError $stderr
             $deadline = [DateTime]::UtcNow.AddSeconds(120)
             $marker = $null
@@ -117,7 +118,10 @@ jobs:
             $evidence | Add-Member -NotePropertyName packageName -NotePropertyValue $archive.Name
             $evidence | Add-Member -NotePropertyName packageSha256 -NotePropertyValue $packageHash
             $evidence | Add-Member -NotePropertyName fixtureSha256 -NotePropertyValue $fixtureHash
-            $evidence | Add-Member -NotePropertyName privateRuntimeVersions -NotePropertyValue ($runtimeVersions -split "`r?`n" | Where-Object { $_ })
+            $evidence | Add-Member -NotePropertyName privateRuntimeVersions -NotePropertyValue $runtimeVersions
+            $evidence | Add-Member -NotePropertyName pdfBytes -NotePropertyValue (Get-Item $outputPdf).Length
+            $evidence | Add-Member -NotePropertyName pdfSha256 -NotePropertyValue ((Get-FileHash $outputPdf -Algorithm SHA256).Hash.ToLowerInvariant())
+            $evidence | Add-Member -NotePropertyName activeBlockedProgramPaths -NotePropertyValue $activePrograms
             $evidence | Add-Member -NotePropertyName os -NotePropertyValue ((Get-CimInstance Win32_OperatingSystem).Caption + ' ' + [Environment]::OSVersion.Version)
             $evidence | Add-Member -NotePropertyName architecture -NotePropertyValue ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString())
             $evidence | Add-Member -NotePropertyName workflowRunUrl -NotePropertyValue "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
@@ -202,8 +206,16 @@ jobs:
         with:
           name: inkmate-ubuntu-arm64-offline-evidence-${{ github.sha }}
           path: acceptance/ubuntu-arm64
-      - name: Validate five package identities
-        run: python3 packaging/release/validate.py --root release-input --tag "$GITHUB_REF_NAME" --commit "$GITHUB_SHA"
+      - uses: actions/download-artifact@v4
+        with:
+          name: inkmate-windows-x64-classroom-evidence-${{ github.sha }}
+          path: acceptance/windows-x64
+      - name: Validate packages and classroom evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          package=(release-input/inkmate-windows-x64-"${GITHUB_REF_NAME#v}"/inkmate-windows-x64-*.zip)
+          python3 packaging/release/validate.py --root release-input --tag "$GITHUB_REF_NAME" --commit "$GITHUB_SHA" --acceptance-root acceptance --windows-package "${package[0]}" --fixture tests/fixtures/classroom-lecture-six-pages.inkmate --exported-pdf acceptance/windows-x64/lecture-annotated.pdf --workflow-run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" > classroom-release-evidence.md
       - name: Prepare release assets
         shell: bash
         run: |
@@ -243,6 +255,8 @@ jobs:
             echo '- Windows x64 and ARM64: `validate-installed-offline-ocr` — per-user install on native runners, app and private Python network blocked, active-stroke local OCR.'
             echo '- Ubuntu x64 and ARM64: `Offline install and installed-app OCR acceptance` — install the .deb in a network-isolated runtime container and verify active-stroke local OCR.'
             echo "- Workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo
+            cat classroom-release-evidence.md
             echo
             echo "### Device input"
             echo
