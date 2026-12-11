@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import pathlib
 import shutil
 import struct
@@ -56,6 +57,12 @@ def validate_stage(stage: pathlib.Path, arch: str) -> None:
     binaries += list(runtime.rglob("*.dll")) + list(runtime.rglob("*.pyd"))
     for binary in binaries:
         machine = pe_machine(binary)
+        # The signed CPython 3.11.9 ARM64 embed includes this ARM64EC DLL.
+        # Its COFF Machine is AMD64; LLVM identifies its load config as ARM64EC.
+        if (arch == "arm64" and binary == runtime / "vcruntime140_1.dll"
+                and hashlib.sha256(binary.read_bytes()).hexdigest()
+                == "00bd8b1681b1ef538ef74e345a8cc054817ce01a73ab757636413b7de41082c3"):
+            continue
         if machine != expected:
             raise ValueError(f"{binary.relative_to(stage)} has PE machine 0x{machine:04x}, expected 0x{expected:04x}")
 

@@ -84,14 +84,6 @@ jobs:
           Invoke-WebRequest -Uri $embedUrl -OutFile "$runtime/python-embed.zip"
           Expand-Archive "$runtime/python-embed.zip" $runtime -Force
           Remove-Item "$runtime/python-embed.zip"
-          if ($arch -eq 'arm64') {
-            # CPython 3.11.9's ARM64 embed archive also includes the x64-only
-            # exception-handling runtime. Deploy the target toolchain's CRT.
-            Remove-Item "$runtime/vcruntime140_1.dll"
-            $crt = Get-ChildItem (Join-Path $env:VCToolsRedistDir 'arm64') -Directory -Filter 'Microsoft.VC*.CRT' | Select-Object -First 1
-            if (-not $crt) { throw 'Target ARM64 Visual C++ redistributable not found' }
-            Copy-Item (Join-Path $crt.FullName '*.dll') $runtime -Force
-          }
           $embedded = Join-Path $runtime 'python.exe'
           $pth = Join-Path $runtime 'python311._pth'
           if (-not (Test-Path $pth)) { throw 'Embeddable CPython python311._pth was not found' }
@@ -195,9 +187,14 @@ jobs:
           New-NetFirewallRule -DisplayName 'InkMate offline acceptance Python' -Direction Outbound -Program $python -Action Block | Out-Null
           try {
             $env:QT_QPA_PLATFORM = 'offscreen'
-            $result = & $installed --verify-offline-ocr
-            if ($LASTEXITCODE -ne 0) { throw 'Installed offline OCR verification failed' }
-            $evidence = ($result -join "`n") | ConvertFrom-Json
+            $stdout = Join-Path $env:RUNNER_TEMP 'offline-ocr.json'
+            $stderr = Join-Path $env:RUNNER_TEMP 'offline-ocr.log'
+            $run = Start-Process -FilePath $installed -ArgumentList '--verify-offline-ocr' -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+            if (-not $run.WaitForExit(90000)) { $run.Kill(); throw 'Offline verifier timed out' }
+            Get-Content $stderr
+            Get-Content $stdout
+            if ($run.ExitCode -ne 0) { throw "Installed verifier exit code $($run.ExitCode)" }
+            $evidence = Get-Content $stdout -Raw | ConvertFrom-Json
             if ([string]::IsNullOrWhiteSpace($evidence.transcription)) { throw 'Offline verifier reported empty transcription on stdout' }
             Write-Output "Verified transcription: $($evidence.transcription)"
           } finally {
