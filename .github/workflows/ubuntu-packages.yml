@@ -182,7 +182,8 @@ jobs:
               xcb_libraries=$(ldd /usr/lib/inkmate/plugins/platforms/libqxcb.so)
               printf "%s\n" "$xcb_libraries"
               if grep -q "not found" <<< "$xcb_libraries"; then exit 1; fi
-              output=$(runuser -u learner -- env -i HOME=/home/learner XDG_CACHE_HOME=/home/learner/empty-cache PATH=/usr/bin:/bin QT_QPA_PLATFORM=xcb xvfb-run -a /usr/bin/inkmate --verify-offline-ocr)
-              printf "%s\n" "$output" | jq -e '.transcription | type == "string" and length > 0' >/dev/null
-              printf "%s\\n" "$output"
+              runuser -u learner -- env -i HOME=/home/learner XDG_CACHE_HOME=/home/learner/empty-cache PATH=/usr/bin:/bin QT_QPA_PLATFORM=xcb \
+                xvfb-run -a sh -c 'exec /usr/bin/inkmate --verify-offline-ocr > "$HOME/evidence.json"'
+              cat /home/learner/evidence.json
+              jq -e '.ok and .activeStrokeObserved and (.transcription | type == "string" and length > 0)' /home/learner/evidence.json
           OFFLINE
