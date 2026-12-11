@@ -42,6 +42,17 @@ LiveContext::~LiveContext() {
     }
 }
 
+void LiveContext::setPaper(Paper *canvas) {
+    pause.stop(); deadline.stop(); timeout.stop();
+    busy = false; previous.clear(); batch.clear(); requested.clear();
+    if (worker.state() != QProcess::NotRunning) {
+        worker.kill(); worker.waitForFinished(1000);
+    }
+    worker.readAllStandardOutput(); worker.readAllStandardError();
+    paper = canvas; revision = 0; recognizedRevision = 0; retryDelay.invalidate();
+    inkChanged();
+}
+
 void LiveContext::inkChanged() {
     ++revision;
     pause.start(160);

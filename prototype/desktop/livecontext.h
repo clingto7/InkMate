@@ -8,6 +8,7 @@ public:
     explicit LiveContext(Paper *paper);
     ~LiveContext() override;
     void inkChanged();
+    void setPaper(Paper *canvas);
     QJsonObject snapshot() const;
     QString error() const { return failure; }
     std::function<void()> statusChanged;

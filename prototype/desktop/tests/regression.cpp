@@ -4,6 +4,10 @@
 
 #include <QtTest>
 #include <stdexcept>
+#include <QTemporaryDir>
+#include <QFileDialog>
+#include <QMessageBox>
+#include <QDialogButtonBox>
 
 static void verify(bool test, const char *message) {
     if (!test) throw std::runtime_error(message);
@@ -12,6 +16,17 @@ static void verify(bool test, const char *message) {
 
 int main(int argc, char **argv) {
     QApplication app(argc, argv);
+    auto blankNotebook=Notebook::create();
+    verify(blankNotebook.pages.size()==1 && blankNotebook.pages[0].millimeters==QSizeF(297,210),
+           "new portable notebook defaults to one A4 landscape page");
+    const QString stablePageId=blankNotebook.pages.first().id;
+    Stroke portableStroke{1,Tool::Pen,{{{.25,.75},123,std::optional<qreal>(.6),{3,-2},Qt::LeftButton}}};
+    blankNotebook.pages[0].strokes.append(portableStroke);
+    auto portableCopy=Notebook::fromJson(blankNotebook.toJson());
+    verify(portableCopy && portableCopy->pages.first().id==stablePageId && portableCopy->pages.first().strokes.first().samples.first().page==QPointF(.25,.75),
+           "versioned notebook round trip preserves page identity and normalized ink");
+    auto unsupported=blankNotebook.toJson(); unsupported.insert("version",99);
+    verify(!Notebook::fromJson(unsupported), "unsupported notebook versions are rejected");
     Desk desk;
     desk.show();
     app.processEvents();
@@ -21,6 +36,13 @@ int main(int argc, char **argv) {
         if ((paper = dynamic_cast<Paper *>(widget))) break;
     }
     verify(paper != nullptr, "desktop window exposes a writing canvas");
+    verify(paper->strokes.isEmpty(), "new independent notebook starts with a blank page");
+    // Explicit regression fixture: the OCR and lasso baseline uses a known handwritten sample.
+    const QList<QPolygonF> demo = {{{.13,.22},{.145,.25},{.16,.22}},{{.16,.22},{.14,.28},{.13,.285}},
+        {{.19,.233},{.225,.233}},{{.19,.249},{.225,.249}},{{.253,.222},{.283,.258}},{{.282,.222},{.251,.26}}};
+    QList<Stroke> fixture; int fixtureId=1;
+    for(const auto &line:demo) { Stroke s{fixtureId++,Tool::Pen,{}}; for(auto p:line) s.samples.append({p,quint64(s.samples.size()*12),{},{},Qt::NoButton}); fixture.append(s); }
+    paper->setStrokes(fixture); if(paper->inkChanged) paper->inkChanged(); app.processEvents();
 
     auto button = [&](const QString &label) {
         for (auto *candidate : desk.findChildren<QPushButton *>())
@@ -128,6 +150,7 @@ int main(int argc, char **argv) {
     };
     settle(6);
     auto lines = [&] { return latest.value("ocr").toObject().value("lines").toArray(); };
+    qInfo() << "initial OCR status" << latest.value("ocr").toObject();
     verify(lines().size() == 1 && !lines()[0].toObject().value("text").toString().isEmpty(),
            "real local OCR transcribes the example at startup");
     qInfo().noquote() << "seed recognition:" << lines()[0].toObject().value("text").toString();
@@ -203,6 +226,91 @@ int main(int argc, char **argv) {
     gesture({{.02, .52}, {.4, .52}});
     settle(6);
     verify(lines().size() == 1, "erased line disappears from local agent context");
+
+    triggerAction("添加下一页");
+    auto *pageScroll=desk.findChild<QScrollArea*>("pagesScrollArea");
+    verify(pageScroll && pageScroll->verticalScrollBar()->maximum()>0 && pageScroll->verticalScrollBar()->value()>0,
+        "adding a page recomputes scroll range and brings the new page into view");
+    Paper *secondPage=nullptr;
+    for(auto *widget:desk.findChildren<QWidget*>()) if(auto *candidate=dynamic_cast<Paper*>(widget))
+        if(candidate!=paper) secondPage=candidate;
+    verify(secondPage && secondPage->strokes.isEmpty(), "UI adds a separate blank notebook page");
+    auto drawOn=[&](Paper *canvas, std::initializer_list<QPointF> points) {
+        QPoint end; bool first=true;
+        for(const auto point:points) {
+            const auto area=canvas->inkArea(); end={qRound(area.x()+point.x()*area.width()),qRound(area.y()+point.y()*area.height())};
+            if(first) QTest::mousePress(canvas,Qt::LeftButton,{},end); else QTest::mouseMove(canvas,end);
+            first=false;
+        }
+        QTest::mouseRelease(canvas,Qt::LeftButton,{},end); app.processEvents();
+    };
+    chooseTool("钢笔");
+    drawOn(secondPage,{{.13,.22},{.145,.25},{.16,.22}});
+    drawOn(secondPage,{{.16,.22},{.14,.28},{.13,.285}});
+    drawOn(secondPage,{{.19,.233},{.225,.233}});
+    drawOn(secondPage,{{.19,.249},{.225,.249}});
+    drawOn(secondPage,{{.253,.222},{.283,.258}});
+    drawOn(secondPage,{{.282,.222},{.251,.26}});
+    verify(secondPage->strokes.size()==6 && paper->strokes.size()==6,
+           "UI writing and page-local undo history leave page one unchanged");
+    bool pageTwoRecognized=false; QElapsedTimer pageTwoTimer; pageTwoTimer.start();
+    while(pageTwoTimer.elapsed()<30000 && !pageTwoRecognized) {
+        read(); auto ocr=latest.value("ocr").toObject(); auto ocrLines=ocr.value("lines").toArray();
+        pageTwoRecognized=latest.value("strokes").toArray().size()==6 && ocr.value("status")=="current" &&
+            !ocrLines.isEmpty() && !ocrLines.first().toObject().value("text").toString().trimmed().isEmpty();
+    }
+    verify(pageTwoRecognized,"active page two updates real OCR through the existing PID subscription");
+    triggerAction("撤销"); verify(secondPage->strokes.size()==5 && paper->strokes.size()==6,
+        "undo targets only the active page");
+    triggerAction("重做"); verify(secondPage->strokes.size()==6,
+        "redo restores ink on the active page");
+    chooseTool("圈选");
+    drawOn(secondPage,{{.06,.15},{.35,.15},{.35,.32},{.06,.32},{.06,.15}});
+    verify(secondPage->selection.size()==6,"lasso selection remains scoped to page two");
+    auto *scroll=desk.findChild<QScrollArea*>("pagesScrollArea");
+    auto *pageNote=desk.findChild<QFrame*>("note");
+    verify(scroll && pageNote && pageNote->isVisible() && scroll->viewport()->rect().contains(QRect(scroll->viewport()->mapFromGlobal(pageNote->mapToGlobal(QPoint(0,0))),pageNote->size())),
+        "active page margin note intersects the visible scroll viewport");
+    QTemporaryDir tmp;
+    const QString notebookPath=tmp.filePath("lesson.inkmate");
+    auto answerDialog=[&](const QString &action,const QString &path,bool discard) {
+        bool answered=false, selected=false;
+        QElapsedTimer dialogDeadline; dialogDeadline.start();
+        QTimer poll; poll.setInterval(20);
+        QObject::connect(&poll,&QTimer::timeout,[&]{
+            QWidget *modal=QApplication::activeModalWidget();
+            if(dialogDeadline.elapsed()>5000) { if(modal && modal->isVisible()) modal->close(); poll.stop(); return; }
+            if(!modal || !modal->isVisible()) return;
+            if(discard && !answered) if(auto *box=qobject_cast<QMessageBox*>(modal)) {
+                answered=true; box->button(QMessageBox::Discard)->click(); return;
+            }
+            if(auto *file=qobject_cast<QFileDialog*>(modal)) {
+                file->setDirectory(QFileInfo(path).absolutePath());
+                for(auto *edit:file->findChildren<QLineEdit*>()) edit->setText(path);
+                file->selectFile(path);
+                const auto chosen=file->selectedFiles();
+                qInfo() << "file dialog selection" << chosen << "expected" << path;
+                const bool matches=!chosen.isEmpty() && QDir::cleanPath(QFileInfo(chosen.first()).absoluteFilePath())==QDir::cleanPath(QFileInfo(path).absoluteFilePath());
+                if(matches) { selected=true; static_cast<QDialog*>(file)->accept(); }
+            }
+        });
+        poll.start(); triggerAction(action); poll.stop();
+        return selected;
+    };
+    verify(answerDialog("保存笔记…",notebookPath,false) && QFileInfo::exists(notebookPath),
+        "notebook is saved as one portable file through the UI");
+    chooseTool("钢笔"); drawOn(secondPage,{{.7,.7},{.74,.72}});
+    verify(secondPage->strokes.size()==7,"a post-save pen gesture marks the document unsaved");
+        verify(answerDialog("打开笔记…",notebookPath,true),"destructive open prompts before replacing unsaved work");
+    Paper *reopenedPageTwo=nullptr;
+    for(auto *widget:desk.findChildren<QWidget*>()) if(auto *candidate=dynamic_cast<Paper*>(widget))
+        if(candidate->property("pageId").toString()!=paper->property("pageId").toString()) reopenedPageTwo=candidate;
+    verify(reopenedPageTwo && reopenedPageTwo->strokes.size()==6,
+        "UI reopen restores both saved pages and discards only after confirmation");
+    chooseTool("钢笔"); drawOn(reopenedPageTwo,{{.7,.7},{.74,.72}});
+    verify(reopenedPageTwo->strokes.size()==7,"writing remains available after UI reopen");
+    triggerAction("撤销"); verify(reopenedPageTwo->strokes.size()==6,
+        "undo remains bound to the reopened active page");
     qInfo() << "final revision" << latest.value("revision")
             << "recognized" << latest.value("ocr").toObject().value("revision");
     return 0;

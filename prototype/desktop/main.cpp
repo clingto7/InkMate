@@ -1,9 +1,13 @@
 #include "paper.h"
 #include "livecontext.h"
+#include <QFileDialog>
+#include <QScrollArea>
+#include <QUuid>
 
 // Desktop interaction prototype. Which arrangement keeps writing and margin discussion within reach?
 class Desk : public QMainWindow {
     Paper *paper = new Paper;
+    Paper *activePaper = paper;
     QFrame *note = new QFrame(paper);
     QLabel *hint = new QLabel;
     QLabel *status = new QLabel;
@@ -14,40 +18,186 @@ class Desk : public QMainWindow {
     QLineEdit *question = new QLineEdit;
     QAction *undoAction;
     QAction *redoAction;
-    QMap<QList<int>, QStringList> threads;
+    QMap<QString, QStringList> threads;
     QToolBar *tools = new QToolBar("写画工具",this);
     QList<QAction*> implements;
+    Notebook notebook = Notebook::create();
+    QScrollArea *pagesView = new QScrollArea;
+    QWidget *pagesContainer = new QWidget;
+    QVBoxLayout *pagesLayout = nullptr;
+    QString currentFile;
+    bool loadingDocument = false;
+    bool dirty = false;
+    QString pageId = notebook.pages.first().id;
+    QString freshId() const { return QUuid::createUuid().toString(QUuid::WithoutBraces); }
+    void capturePage() {
+        if (loadingDocument) return;
+        for (auto *widget : pagesContainer->findChildren<QWidget*>()) if(auto *canvas=dynamic_cast<Paper*>(widget))
+            for (auto &page : notebook.pages) if(canvas->property("pageId").toString()==page.id) {
+                page.strokes=canvas->strokes; page.millimeters=canvas->pageMillimeters;
+                page.paper=canvas->paperStyle; page.gridSpacing=canvas->gridSpacing;
+            }
+    }
+    bool confirmDiscard() {
+        if(!dirty) return true;
+        const auto answer=QMessageBox::warning(this,"未保存的笔记","当前笔记有未保存的更改。",QMessageBox::Save|QMessageBox::Discard|QMessageBox::Cancel,QMessageBox::Save);
+        if(answer==QMessageBox::Save) { saveNotebook(); return !dirty; }
+        return answer==QMessageBox::Discard;
+    }
+    void saveNotebook() {
+        capturePage();
+        QString path = currentFile;
+        if (path.isEmpty()) path = QFileDialog::getSaveFileName(this,"保存墨伴笔记",notebook.title+".inkmate", "墨伴笔记 (*.inkmate)");
+        if(path.isEmpty()) return;
+        if(!path.endsWith(".inkmate",Qt::CaseInsensitive)) path += ".inkmate";
+        QSaveFile file(path);
+        if(!file.open(QIODevice::WriteOnly) || file.write(QJsonDocument(notebook.toJson()).toJson(QJsonDocument::Indented))<0 || !file.commit()) {
+            QMessageBox::warning(this,"保存失败","无法保存这份笔记。"); return;
+        }
+        currentFile=path; setWindowTitle("墨伴 · "+QFileInfo(path).fileName());
+        dirty=false;
+    }
+    void newNotebook() {
+        if(!confirmDiscard()) return;
+        note->hide(); discussion->hide(); note->setParent(paper);
+        activePaper=paper; context->setPaper(paper);
+        while(QLayoutItem *item=pagesLayout->takeAt(0)) {
+            if(item->widget() && item->widget()!=paper) delete item->widget();
+            delete item;
+        }
+        notebook=Notebook::create(); pageId=notebook.pages.first().id; currentFile.clear();
+        paper->setProperty("pageId",pageId); paper->pageMillimeters={297,210}; paper->paperStyle="blank"; paper->gridSpacing=8;
+        paper->setStrokes({}); paper->setFixedHeight(760); paper->setMinimumWidth(900); pagesLayout->addWidget(paper);
+        dirty=false; setWindowTitle("墨伴 · 独立笔记"); context->setPaper(paper); refresh(); scrollPageIntoView(paper);
+    }
+    void openNotebook() {
+        if(!confirmDiscard()) return;
+        const QString path=QFileDialog::getOpenFileName(this,"打开墨伴笔记",{},"墨伴笔记 (*.inkmate)");
+        if(path.isEmpty()) return;
+        QFile file(path); if(!file.open(QIODevice::ReadOnly)) { QMessageBox::warning(this,"打开失败","无法读取笔记文件。"); return; }
+        QJsonParseError parse; auto doc=QJsonDocument::fromJson(file.readAll(),&parse); QString error;
+        auto loaded=Notebook::fromJson(doc.object(),&error);
+        if(parse.error!=QJsonParseError::NoError || !loaded) { QMessageBox::warning(this,"打开失败",error.isEmpty()?parse.errorString():error); return; }
+        note->hide(); discussion->hide(); note->setParent(paper);
+        activePaper=paper; context->setPaper(paper);
+        loadingDocument=true; notebook=*loaded; currentFile=path; pageId.clear();
+        while(QLayoutItem *item=pagesLayout->takeAt(0)) {
+            if(item->widget() && item->widget()!=paper) { delete item->widget(); }
+            delete item;
+        }
+        paper->setParent(pagesContainer); pagesLayout->addWidget(paper);
+        bool first=true;
+        for(const auto &page:notebook.pages) {
+            if(first) {
+                first=false; pageId=page.id; paper->setProperty("pageId",page.id);
+                paper->pageMillimeters=page.millimeters; paper->paperStyle=page.paper; paper->gridSpacing=page.gridSpacing;
+                paper->setStrokes(page.strokes); paper->setFixedHeight(760); paper->setMinimumWidth(900); pagesLayout->addWidget(paper);
+            } else addPageWidget(page);
+        }
+        loadingDocument=false; dirty=false; setWindowTitle("墨伴 · "+QFileInfo(path).fileName());
+        activePaper=paper; pageId=notebook.pages.first().id; context->setPaper(paper); refresh(); scrollPageIntoView(paper);
+    }
+    Paper *addPageWidget(const NotebookPage &page) {
+        auto *canvas=new Paper(pagesContainer); canvas->setObjectName("notebookPage");
+        canvas->setProperty("pageId",page.id);
+        canvas->pageMillimeters=page.millimeters; canvas->paperStyle=page.paper; canvas->gridSpacing=page.gridSpacing;
+        canvas->setStrokes(page.strokes); canvas->tool=paper->tool; canvas->setFixedHeight(760); canvas->setMinimumWidth(900);
+        pagesLayout->addWidget(canvas); canvas->setMinimumWidth(900);
+        canvas->changed=[this,canvas,pageIdForPage=page.id]{
+            for(auto &entry:notebook.pages) if(entry.id==pageIdForPage) entry.strokes=canvas->strokes;
+            if(canvas==activePaper) refresh();
+        };
+        canvas->inkChanged=[this,canvas]{ dirty=true; if(canvas==activePaper) context->inkChanged(); };
+        canvas->paletteRequested=paper->paletteRequested;
+        canvas->installEventFilter(this);
+        canvas->selected=[this,canvas]{
+            if(canvas!=activePaper) return;
+            discussion->hide(); question->clear();
+            const auto image=canvas->strokeImage(canvas->selection);
+            if(!image.isNull()) crop->setPixmap(QPixmap::fromImage(image).scaled(220,70,Qt::KeepAspectRatio,Qt::SmoothTransformation));
+            if(canvas->selection.isEmpty()) note->hide();
+            else {hint->setText("试着用一句话说说，圈出的这一处表达了什么？");note->show();positionNote();}
+        };
+        return canvas;
+    }
+    void scrollPageIntoView(Paper *canvas) {
+        pagesLayout->activate(); pagesContainer->adjustSize(); pagesContainer->updateGeometry();
+        QPointer<Paper> requested=canvas;
+        QTimer::singleShot(0,this,[this,requested]{
+            if(!requested || requested!=activePaper) return;
+            pagesLayout->activate(); pagesContainer->adjustSize();
+            QApplication::sendPostedEvents(nullptr,QEvent::LayoutRequest);
+            const int pageTop=requested->mapTo(pagesContainer,QPoint(0,0)).y();
+            pagesView->ensureWidgetVisible(requested,0,12);
+            pagesView->verticalScrollBar()->setValue(pageTop);
+            positionNote();
+        });
+    }
+    void activatePage(const QString &id) {
+        Paper *canvas=paper;
+        for(auto *widget:pagesContainer->findChildren<QWidget*>()) if(auto *candidate=dynamic_cast<Paper*>(widget)) if(candidate->property("pageId").toString()==id) {canvas=candidate;break;}
+        if(activePaper==canvas) return;
+        if(activePaper) activePaper->selection.clear();
+        activePaper=canvas; pageId=id;
+        note->hide(); discussion->hide();
+        note->setParent(activePaper);
+        for(auto *widget:pagesContainer->findChildren<QWidget*>()) if(auto *candidate=dynamic_cast<Paper*>(widget)) candidate->tool=paper->tool;
+        context->setPaper(activePaper); refresh();
+        scrollPageIntoView(activePaper);
+    }
+    void addNotebookPage() {
+        capturePage(); NotebookPage page; page.id=freshId();
+        if(!notebook.pages.isEmpty()) page.millimeters=notebook.pages.last().millimeters;
+        notebook.pages.append(page); dirty=true; auto *canvas=addPageWidget(page); pagesContainer->adjustSize(); activatePage(page.id); canvas->setFocus();
+    }
+protected:
+    void closeEvent(QCloseEvent *event) override { if(confirmDiscard()) event->accept(); else event->ignore(); }
     QString prompt() const {
-        if (paper->selection == QList<int>{1,2,3,4,5,6}) return "如果 x 增加 1，y 会怎样变化？";
+        if (activePaper->selection == QList<int>{1,2,3,4,5,6}) return "如果 x 增加 1，y 会怎样变化？";
         return "试着用一句话说说，圈出的这一处表达了什么？";
     }
     void positionNote() {
         if (!note->isVisible()) return;
         note->adjustSize();
-        const int y = qBound(8, qRound(paper->selectionBounds().center().y()-note->height()/2),
-                             qMax(8,qRound(paper->inkArea().bottom())-note->height()));
-        note->move(qRound(paper->inkArea().right())+15,y);
+        const auto *viewport=pagesView->viewport();
+        const QPoint viewportOrigin=activePaper->mapFromGlobal(viewport->mapToGlobal(QPoint(0,0)));
+        QRect visible(viewportOrigin,viewport->size());
+        visible=visible.intersected(activePaper->rect());
+        if(visible.isEmpty()) return;
+        const int minX=visible.left()+8, maxX=qMax(minX,visible.right()-note->width()-8);
+        const int desiredX=qRound(activePaper->inkArea().right())+15;
+        const int x=qBound(minX,desiredX,maxX);
+        const int minY=visible.top()+8, maxY=qMax(minY,visible.bottom()-note->height()-8);
+        const int desiredY=qRound(activePaper->selectionBounds().center().y()-note->height()/2);
+        note->move(x,qBound(minY,desiredY,maxY));
+        note->raise();
     }
     void refresh() {
-        status->setText(QString("%1     ·     %2 笔     ·     圈中 %3 笔")
-            .arg(paper->inputStatus).arg(paper->strokes.size()).arg(paper->selection.size()));
+        int index=1; for(int i=0;i<notebook.pages.size();++i) if(notebook.pages[i].id==pageId) index=i+1;
+        status->setText(QString("%1     ·     第 %2 页 / %3 页     ·     %4 笔     ·     圈中 %5 笔")
+            .arg(activePaper->inputStatus).arg(index).arg(notebook.pages.size()).arg(activePaper->strokes.size()).arg(activePaper->selection.size()));
         if (!context->error().isEmpty()) status->setText(status->text()+"     ·     "+context->error());
-        undoAction->setEnabled(paper->canUndo()); redoAction->setEnabled(paper->canRedo());
+        undoAction->setEnabled(activePaper->canUndo()); redoAction->setEnabled(activePaper->canRedo());
     }
     void updateThread() {
-        auto messages = threads.value(paper->selection);
+        QStringList selectedIds; for(int id:activePaper->selection) selectedIds.append(QString::number(id));
+        auto messages = threads.value(pageId+":"+selectedIds.join(","));
         messages.prepend("墨伴（演示）\n"+prompt());
         history->setPlainText(messages.join("\n\n"));
         history->moveCursor(QTextCursor::End);
     }
     void showThread() {
-        if (paper->selection.isEmpty()) return;
+        if (activePaper->selection.isEmpty()) return;
         discussion->show();
         updateThread(); question->setFocus();
     }
 protected:
     bool eventFilter(QObject *watched,QEvent *event) override {
-        if (watched==paper && event->type()==QEvent::Resize) positionNote();
+        if(auto *canvas=dynamic_cast<Paper*>(watched)) {
+            if(event->type()==QEvent::Resize && canvas==activePaper) positionNote();
+            if(event->type()==QEvent::FocusIn || event->type()==QEvent::MouseButtonPress || event->type()==QEvent::TabletPress)
+                activatePage(canvas->property("pageId").toString());
+        }
         return QMainWindow::eventFilter(watched,event);
     }
 public:
@@ -72,15 +222,15 @@ public:
         auto addTool = [&](QString label,QString key,Tool mode) {
             QAction *a=tools->addAction(label); a->setCheckable(true); a->setShortcut(QKeySequence(key));
             a->setToolTip(label+" ("+key+")"); group->addAction(a); implements.append(a);
-            connect(a,&QAction::triggered,this,[this,mode]{paper->tool=mode;});
+            connect(a,&QAction::triggered,this,[this,mode]{for(auto *widget:pagesContainer->findChildren<QWidget*>()) if(auto *canvas=dynamic_cast<Paper*>(widget)) canvas->tool=mode;});
         };
         addTool("钢笔","P",Tool::Pen); addTool("荧光笔","H",Tool::Marker);
         addTool("整笔擦","E",Tool::Eraser); addTool("圈选","S",Tool::Lasso);
         implements.first()->setChecked(true); tools->addSeparator();
         undoAction=tools->addAction("撤销"); undoAction->setShortcut(QKeySequence::Undo);
         redoAction=tools->addAction("重做"); redoAction->setShortcut(QKeySequence::Redo);
-        connect(undoAction,&QAction::triggered,paper,&Paper::undo);
-        connect(redoAction,&QAction::triggered,paper,&Paper::redo);
+        connect(undoAction,&QAction::triggered,this,[this]{activePaper->undo();});
+        connect(redoAction,&QAction::triggered,this,[this]{activePaper->redo();});
         auto palette = new QMenu(this);
         palette->addActions(implements);
         paper->paletteRequested=[palette](QPoint at){
@@ -93,6 +243,16 @@ public:
         auto title=new QLabel("墨伴   /   草稿纸"); title->setObjectName("docTitle");
         QFont heading=title->font(); heading.setPointSize(19); heading.setBold(true); title->setFont(heading);
         head->addWidget(title); head->addStretch();
+        auto documentMenu=new QMenu("笔记",this);
+        QAction *newDocument=documentMenu->addAction("新建笔记");
+        QAction *newPage=documentMenu->addAction("添加下一页");
+        QAction *save=documentMenu->addAction("保存笔记…");
+        QAction *open=documentMenu->addAction("打开笔记…");
+        connect(newDocument,&QAction::triggered,this,[this]{newNotebook();});
+        connect(newPage,&QAction::triggered,this,[this]{addNotebookPage();});
+        connect(save,&QAction::triggered,this,[this]{saveNotebook();});
+        connect(open,&QAction::triggered,this,[this]{openNotebook();});
+        auto documentButton=new QToolButton; documentButton->setText("笔记"); documentButton->setMenu(documentMenu); documentButton->setPopupMode(QToolButton::InstantPopup); head->addWidget(documentButton);
         auto layoutChoice=new QComboBox;
         layoutChoice->addItems({"工具在上","左手工具栏","底部工具栏"});
         connect(layoutChoice,&QComboBox::currentIndexChanged,this,[this](int i){
@@ -100,7 +260,10 @@ public:
             addToolBar(positions[i],tools); refresh();
         });
         head->addWidget(layoutChoice); column->addLayout(head);
-        auto body=new QHBoxLayout; body->setSpacing(12); column->addLayout(body,1); body->addWidget(paper,1);
+        auto body=new QHBoxLayout; body->setSpacing(12); column->addLayout(body,1);
+        pagesContainer->setObjectName("notebookPages"); pagesLayout=new QVBoxLayout(pagesContainer); pagesLayout->setContentsMargins(0,0,0,0); pagesLayout->setSpacing(16);
+        paper->setFixedHeight(760); paper->setMinimumWidth(900); pagesLayout->addWidget(paper);
+        pagesView->setWidget(pagesContainer); pagesView->setWidgetResizable(true); pagesView->setAlignment(Qt::AlignHCenter|Qt::AlignTop); pagesView->setObjectName("pagesScrollArea"); body->addWidget(pagesView,1);
         status->setToolTip("Agent 会话 PID  "+QString::number(QCoreApplication::applicationPid()));
         status->setObjectName("status"); column->addWidget(status);
 
@@ -121,17 +284,21 @@ public:
         auto send=new QPushButton("发送"); chat->addWidget(send);
         auto submit=[this]{
             QString text=question->text().trimmed();
-            if (text.isEmpty() || paper->selection.isEmpty()) return;
-            threads[paper->selection].append("我\n"+text);
-            threads[paper->selection].append("墨伴（预置回复）\n可以在下一行写出你的想法，再圈出来一起看。");
+            if (text.isEmpty() || activePaper->selection.isEmpty()) return;
+            QStringList selectedIds; for(int id:activePaper->selection) selectedIds.append(QString::number(id));
+            auto &thread=threads[pageId+":"+selectedIds.join(",")];
+            thread.append("我\n"+text);
+            thread.append("墨伴（预置回复）\n可以在下一行写出你的想法，再圈出来一起看。");
             question->clear(); updateThread();
         };
         connect(send,&QPushButton::clicked,this,submit); connect(question,&QLineEdit::returnPressed,this,submit);
         discussion->hide();
-        paper->changed=[this]{refresh();};
-        paper->inkChanged=[this]{context->inkChanged();};
+        paper->setProperty("pageId",pageId);
+        paper->changed=[this]{capturePage(); if(activePaper==paper) refresh();};
+        paper->inkChanged=[this]{dirty=true; context->inkChanged();};
         context->statusChanged=[this]{refresh();};
         paper->selected=[this]{
+            if(activePaper!=paper) return;
             discussion->hide(); question->clear();
             const auto image = paper->strokeImage(paper->selection);
             if (!image.isNull())
