@@ -29,6 +29,27 @@ static void clickAction(Desk &desk, const QString &label) {
     qFatal("Missing UI action: %s", qPrintable(label));
 }
 
+static bool configureGridThroughUi(Desk &desk) {
+    bool applied = false;
+    QTimer poll;
+    poll.setInterval(10);
+    QObject::connect(&poll, &QTimer::timeout, [&] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog || dialog->objectName() != "paperSettingsDialog") return;
+        auto *style = dialog->findChild<QComboBox *>("paperStyle");
+        auto *spacing = dialog->findChild<QDoubleSpinBox *>("gridSideMm");
+        if (!style || !spacing) return;
+        style->setCurrentIndex(style->findData("grid"));
+        spacing->setValue(5);
+        dialog->findChild<QPushButton *>("paperSettingsApply")->click();
+        applied = true;
+    });
+    poll.start();
+    clickAction(desk, "纸张设置…");
+    poll.stop();
+    return applied;
+}
+
 static bool saveThroughUi(Desk &desk, const QString &path) {
     bool selected = false;
     QTimer poll;
@@ -80,7 +101,7 @@ static int childMain(QApplication &app, const QStringList &args) {
         if (removed) { fprintf(stdout, "DISCARD_OK\n"); fflush(stdout); return 0; }
         return 24;
     }
-    if (args.at(1) == "--writer") {
+    if (args.at(1) == "--writer" || args.at(1) == "--writer-unsaved") {
         desk.show();
         app.processEvents();
         auto pages = [&] {
@@ -92,8 +113,8 @@ static int childMain(QApplication &app, const QStringList &args) {
         writeStroke(pages().first(), .21, .22);
         clickAction(desk, "添加下一页");
         writeStroke(pages().last(), .31, .35);
-        const QString savedPath = args.at(2);
-        if (!saveThroughUi(desk, savedPath)) return 21;
+        if (args.at(1) == "--writer" && !saveThroughUi(desk, args.at(2))) return 21;
+        if (!configureGridThroughUi(desk)) return 26;
         // Keep generating UI events on page two. The bounded checkpoint timer must fire.
         QElapsedTimer elapsed; elapsed.start();
         while (elapsed.elapsed() < 1400) {
@@ -135,11 +156,14 @@ static int childMain(QApplication &app, const QStringList &args) {
                 QList<Paper *> pages;
                 for (QWidget *widget : desk.findChildren<QWidget *>())
                     if (auto *candidate = dynamic_cast<Paper *>(widget)) pages.append(candidate);
-                if (pages.size() != 3 || pages[0]->strokes.size() != 1 || pages[1]->strokes.size() < 2 || pages[2]->strokes.isEmpty()) return;
+                if (pages.size() != 3 || pages[0]->strokes.size() != 1 || pages[1]->strokes.size() < 2 || pages[2]->strokes.isEmpty() ||
+                    pages[1]->paperStyle != "grid" || pages[1]->gridSpacing != 5) return;
                 if (!desk.windowTitle().contains("恢复")) return;
                 writeStroke(pages[2], .72, .68);
                 if (pages[2]->strokes.size() < 2) return;
-                clickAction(desk, "保存笔记…");
+                if (args.at(1) == "--recover-unsaved") {
+                    if (args.size() < 3 || !saveThroughUi(desk, args.at(2))) return;
+                } else clickAction(desk, "保存笔记…");
                 restored = true;
                 fprintf(stdout, "RECOVERED_READY\n"); fflush(stdout);
                 app.quit();
@@ -159,7 +183,7 @@ int main(int argc, char **argv) {
     app.setOrganizationName("InkMateRecoveryTest");
     app.setApplicationName("InkMateRecoveryTest");
     const QStringList args = app.arguments();
-    if (args.size() > 1 && (args.at(1) == "--writer" || args.at(1) == "--recover" || args.at(1) == "--discard")) return childMain(app, args);
+    if (args.size() > 1 && (args.at(1) == "--writer" || args.at(1) == "--writer-unsaved" || args.at(1) == "--recover-saved" || args.at(1) == "--recover-unsaved" || args.at(1) == "--discard")) return childMain(app, args);
 
     QTemporaryDir temporary;
     check(temporary.isValid(), "isolated process test directory exists");
@@ -198,7 +222,7 @@ int main(int argc, char **argv) {
     recovery.setProcessChannelMode(QProcess::MergedChannels);
     recovery.setProcessEnvironment(env);
     recovery.setProgram(QCoreApplication::applicationFilePath());
-    recovery.setArguments({"--recover"});
+    recovery.setArguments({"--recover-saved"});
     recovery.start();
     check(recovery.waitForStarted(), "fresh process starts in the isolated profile");
     QByteArray recoveryOutput;
@@ -213,6 +237,51 @@ int main(int argc, char **argv) {
     check(recovery.waitForFinished(5000), "restored UI saves and exits normally");
     check(recovery.exitCode() == 0 && recoveryOutput.contains("RECOVERED_READY"),
           "reopened window preserves page order, ink, and save editability after SIGKILL");
+
+    const QString unsavedRecoveryDir = temporary.filePath("unsaved-profile/recovery");
+    const QString recoveredUnsavedPath = temporary.filePath("unsaved-recovered.inkmate");
+    auto unsavedEnv = env;
+    unsavedEnv.insert("INKMATE_RECOVERY_DIR", unsavedRecoveryDir);
+    QProcess unsavedWriter;
+    unsavedWriter.setProcessChannelMode(QProcess::MergedChannels);
+    unsavedWriter.setProcessEnvironment(unsavedEnv);
+    unsavedWriter.setProgram(QCoreApplication::applicationFilePath());
+    unsavedWriter.setArguments({"--writer-unsaved", temporary.filePath("never-saved.inkmate")});
+    unsavedWriter.start();
+    check(unsavedWriter.waitForStarted(), "new unsaved notebook process starts in a separate profile");
+    QByteArray unsavedWriterOutput;
+    QElapsedTimer unsavedDeadline; unsavedDeadline.start();
+    while (!unsavedWriterOutput.contains("WRITER_READY") && unsavedDeadline.elapsed() < 15000 && unsavedWriter.state() != QProcess::NotRunning) {
+        if (unsavedWriter.canReadLine()) unsavedWriterOutput += unsavedWriter.readLine();
+        else unsavedWriter.waitForReadyRead(500);
+    }
+    unsavedWriterOutput += unsavedWriter.readAllStandardOutput();
+    check(unsavedWriterOutput.contains("WRITER_READY"), "unsaved notebook has an atomically readable multi-page recovery point");
+    unsavedWriter.kill();
+    check(unsavedWriter.waitForFinished(10000), "only the spawned unsaved writer process is terminated");
+    RecoveryStore unsavedStore(unsavedRecoveryDir);
+    const auto unsavedCheckpoints = unsavedStore.pending();
+    Notebook unsavedSnapshot; QString unsavedSource;
+    check(unsavedCheckpoints.size() == 1 && unsavedStore.read(unsavedCheckpoints.first(), &unsavedSnapshot, &unsavedSource) &&
+          unsavedSource.isEmpty() && unsavedSnapshot.pages.size() == 3,
+          "crash checkpoint identifies an unsaved notebook and preserves its page order");
+    QProcess unsavedRecovery;
+    unsavedRecovery.setProcessChannelMode(QProcess::MergedChannels);
+    unsavedRecovery.setProcessEnvironment(unsavedEnv);
+    unsavedRecovery.setProgram(QCoreApplication::applicationFilePath());
+    unsavedRecovery.setArguments({"--recover-unsaved", recoveredUnsavedPath});
+    unsavedRecovery.start();
+    check(unsavedRecovery.waitForStarted(), "unsaved notebook recovery opens in a fresh process");
+    QByteArray unsavedRecoveryOutput;
+    QElapsedTimer unsavedRecoveryDeadline; unsavedRecoveryDeadline.start();
+    while (!unsavedRecoveryOutput.contains("RECOVERED_READY") && unsavedRecoveryDeadline.elapsed() < 15000 && unsavedRecovery.state() != QProcess::NotRunning) {
+        if (unsavedRecovery.canReadLine()) unsavedRecoveryOutput += unsavedRecovery.readLine();
+        else unsavedRecovery.waitForReadyRead(500);
+    }
+    unsavedRecoveryOutput += unsavedRecovery.readAllStandardOutput();
+    check(unsavedRecoveryOutput.contains("RECOVERED_READY") && unsavedRecovery.waitForFinished(5000) &&
+          unsavedRecovery.exitCode() == 0 && QFileInfo::exists(recoveredUnsavedPath),
+          "unsaved notebook remains editable and can be saved through the normal UI after recovery");
 
     QProcess discard;
     discard.setProcessChannelMode(QProcess::MergedChannels);

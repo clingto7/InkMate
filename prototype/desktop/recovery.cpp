@@ -27,7 +27,13 @@ std::unique_ptr<QLockFile> RecoveryStore::acquire(const QString &path) const {
     return lock;
 }
 
-bool RecoveryStore::write(const QString &path, const Notebook &notebook, const QString &sourcePath, QString *error) const {
+bool RecoveryStore::write(const QString &path, const Notebook &notebook, const QLockFile &owner,
+                          const QString &sourcePath, QString *error) const {
+    const QString expectedLock = QFileInfo(path + ".lock").absoluteFilePath();
+    if (!owner.isLocked() || QFileInfo(owner.fileName()).absoluteFilePath() != expectedLock) {
+        if (error) *error = "Recovery checkpoint is not owned by this session";
+        return false;
+    }
     QDir directory;
     if (!directory.mkpath(QFileInfo(path).absolutePath())) {
         if (error) *error = "Cannot create recovery directory";
@@ -40,7 +46,8 @@ bool RecoveryStore::write(const QString &path, const Notebook &notebook, const Q
     }
     const QJsonObject envelope{{"format", "inkmate-recovery"}, {"version", 1},
         {"sourcePath", sourcePath}, {"notebook", notebook.toJson()}};
-    if (file.write(QJsonDocument(envelope).toJson(QJsonDocument::Compact)) < 0 || !file.commit()) {
+    const QByteArray bytes = QJsonDocument(envelope).toJson(QJsonDocument::Compact);
+    if (file.write(bytes) != bytes.size() || !file.commit()) {
         if (error) *error = file.errorString();
         return false;
     }
@@ -75,7 +82,11 @@ bool RecoveryStore::read(const QString &path, Notebook *notebook, QString *sourc
     return true;
 }
 
-bool RecoveryStore::remove(const QString &path) const { return QFile::remove(path); }
+bool RecoveryStore::remove(const QString &path, const QLockFile &owner) const {
+    const QString expectedLock = QFileInfo(path + ".lock").absoluteFilePath();
+    if (!owner.isLocked() || QFileInfo(owner.fileName()).absoluteFilePath() != expectedLock) return false;
+    return QFile::remove(path);
+}
 
 QStringList RecoveryStore::pending() const {
     QDir directory(root);

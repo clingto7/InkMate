@@ -24,6 +24,9 @@ struct NotebookPage {
     QSizeF millimeters{297, 210};
     QString paper = "blank";
     qreal gridSpacing = 8;
+    qreal ruledSpacing = 8;
+    qreal ruledWidth = 0.3;
+    qreal ruledLength = 180;
     QList<Stroke> strokes;
 };
 
@@ -48,6 +51,9 @@ public:
     QSizeF pageMillimeters{297, 210};
     QString paperStyle = "blank";
     qreal gridSpacing = 8;
+    qreal ruledSpacing = 8;
+    qreal ruledWidth = 0.3;
+    qreal ruledLength = 180;
     QList<int> selection;
     QString inputStatus = "等待输入";
     void undo();

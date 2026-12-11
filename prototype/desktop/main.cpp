@@ -1,6 +1,7 @@
 #include "paper.h"
 #include "livecontext.h"
 #include "recovery.h"
+#include "paperdialog.h"
 #include <QFileDialog>
 #include <QScrollArea>
 #include <QUuid>
@@ -8,6 +9,7 @@
 #include "buildmetadata.h"
 
 #include <cstdio>
+#include <QElapsedTimer>
 
 static QString shortcutSettingKey(const QAction *action) {
     return "shortcuts/" + action->objectName();
@@ -56,6 +58,7 @@ class Desk : public QMainWindow {
             for (auto &page : notebook.pages) if(canvas->property("pageId").toString()==page.id) {
                 page.strokes=canvas->strokes; page.millimeters=canvas->pageMillimeters;
                 page.paper=canvas->paperStyle; page.gridSpacing=canvas->gridSpacing;
+                page.ruledSpacing=canvas->ruledSpacing; page.ruledWidth=canvas->ruledWidth; page.ruledLength=canvas->ruledLength;
             }
     }
     bool confirmDiscard() {
@@ -64,7 +67,7 @@ class Desk : public QMainWindow {
         if(answer==QMessageBox::Save) { saveNotebook(); return !dirty; }
         if(answer==QMessageBox::Discard) {
             recoveryTimer.stop();
-            if (recoveryLock) recovery.remove(recoveryFile);
+            if (recoveryLock) recovery.remove(recoveryFile, *recoveryLock);
             dirty = false;
         }
         return answer==QMessageBox::Discard;
@@ -87,6 +90,7 @@ class Desk : public QMainWindow {
             if(first) {
                 first=false; pageId=page.id; paper->setProperty("pageId",page.id);
                 paper->pageMillimeters=page.millimeters; paper->paperStyle=page.paper; paper->gridSpacing=page.gridSpacing;
+                paper->ruledSpacing=page.ruledSpacing; paper->ruledWidth=page.ruledWidth; paper->ruledLength=page.ruledLength;
                 paper->setStrokes(page.strokes); paper->setFixedHeight(760); paper->setMinimumWidth(900); pagesLayout->addWidget(paper);
             } else addPageWidget(page);
         }
@@ -107,7 +111,7 @@ class Desk : public QMainWindow {
         }
         currentFile=path; setWindowTitle("墨伴 · "+QFileInfo(path).fileName());
         dirty=false;
-        if (!recoveryFile.isEmpty()) recovery.remove(recoveryFile);
+        if (!recoveryFile.isEmpty() && recoveryLock) recovery.remove(recoveryFile, *recoveryLock);
     }
     void newNotebook() {
         if(!confirmDiscard()) return;
@@ -119,6 +123,7 @@ class Desk : public QMainWindow {
         }
         notebook=Notebook::create(); pageId=notebook.pages.first().id; currentFile.clear();
         paper->setProperty("pageId",pageId); paper->pageMillimeters={297,210}; paper->paperStyle="blank"; paper->gridSpacing=8;
+        paper->ruledSpacing=8; paper->ruledWidth=.3; paper->ruledLength=180;
         paper->setStrokes({}); paper->setFixedHeight(760); paper->setMinimumWidth(900); pagesLayout->addWidget(paper);
         dirty=false; setWindowTitle("墨伴 · 独立笔记"); context->setPaper(paper); refresh(); scrollPageIntoView(paper);
     }
@@ -136,6 +141,7 @@ class Desk : public QMainWindow {
         auto *canvas=new Paper(pagesContainer); canvas->setObjectName("notebookPage");
         canvas->setProperty("pageId",page.id);
         canvas->pageMillimeters=page.millimeters; canvas->paperStyle=page.paper; canvas->gridSpacing=page.gridSpacing;
+        canvas->ruledSpacing=page.ruledSpacing;canvas->ruledWidth=page.ruledWidth;canvas->ruledLength=page.ruledLength;
         canvas->setStrokes(page.strokes); canvas->tool=paper->tool; canvas->setFixedHeight(760); canvas->setMinimumWidth(900);
         pagesLayout->addWidget(canvas); canvas->setMinimumWidth(900);
         canvas->changed=[this,canvas,pageIdForPage=page.id]{
@@ -189,7 +195,7 @@ class Desk : public QMainWindow {
         if (!dirty || !recoveryLock) return;
         capturePage();
         QString error;
-        if (recovery.write(recoveryFile, notebook, currentFile, &error)) {
+        if (recovery.write(recoveryFile, notebook, *recoveryLock, currentFile, &error)) {
             status->setToolTip(QString("PID %1 · 恢复点已更新").arg(QCoreApplication::applicationPid()));
         }
     }
@@ -210,7 +216,7 @@ class Desk : public QMainWindow {
                 loadNotebook(saved, sourcePath, true);
                 break;
             } else {
-                recovery.remove(candidate);
+                recovery.remove(candidate, *claim);
                 claim.reset();
             }
         }
@@ -377,6 +383,15 @@ public:
         QAction *newPage=documentMenu->addAction("添加下一页");
         QAction *save=documentMenu->addAction("保存笔记…");
         QAction *open=documentMenu->addAction("打开笔记…");
+        QAction *paperSettings=documentMenu->addAction("纸张设置…"); paperSettings->setObjectName("paperSettings");
+        connect(paperSettings,&QAction::triggered,this,[this]{
+            NotebookPage page;page.id=pageId;page.millimeters=activePaper->pageMillimeters;page.paper=activePaper->paperStyle;
+            page.gridSpacing=activePaper->gridSpacing;page.ruledSpacing=activePaper->ruledSpacing;page.ruledWidth=activePaper->ruledWidth;page.ruledLength=activePaper->ruledLength;
+            PaperDialog dialog(page,this);if(dialog.exec()!=QDialog::Accepted)return;const auto configured=dialog.configuredPage();
+            activePaper->pageMillimeters=configured.millimeters;activePaper->paperStyle=configured.paper;activePaper->gridSpacing=configured.gridSpacing;
+            activePaper->ruledSpacing=configured.ruledSpacing;activePaper->ruledWidth=configured.ruledWidth;activePaper->ruledLength=configured.ruledLength;
+            activePaper->update();scheduleCheckpoint();capturePage();
+        });
         connect(newDocument,&QAction::triggered,this,[this]{newNotebook();});
         connect(newPage,&QAction::triggered,this,[this]{addNotebookPage();});
         connect(save,&QAction::triggered,this,[this]{saveNotebook();});
@@ -449,7 +464,98 @@ public:
     }
 };
 
+static int verifyOfflineOcr(QApplication &app, Desk &desk) {
+    Paper *paper=nullptr;
+    for(auto *widget:desk.findChildren<QWidget*>()) if((paper=dynamic_cast<Paper*>(widget))) break;
+    QJsonObject evidence{{"mode","installed-app-offline-ocr"},{"input","mouse"},{"window","normal"}};
+    auto finish=[&](bool ok,const QString &message,const QString &text=QString()) {
+        evidence.insert("ok",ok); evidence.insert("message",message);
+        evidence.insert("transcription",text);
+        const auto metadata=BuildMetadata::current();
+        evidence.insert("version",QString::fromStdString(metadata.version));
+        evidence.insert("commit",QString::fromStdString(metadata.commit));
+        std::puts(QJsonDocument(evidence).toJson(QJsonDocument::Compact).constData());
+        return ok ? 0 : 1;
+    };
+    if(!paper) return finish(false,"writing canvas not found");
+    bool scratchStarted=false;
+    for(auto *action:desk.findChildren<QAction*>()) if(action->text()=="新建笔记") {
+        action->trigger(); scratchStarted=true; break;
+    }
+    if(!scratchStarted) return finish(false,"scratch notebook action not found");
+    if(!paper->strokes.isEmpty()) return finish(false,"scratch notebook did not open blank");
+    evidence.insert("scratchNotebook",true);
+    QLocalSocket subscription;
+    subscription.connectToServer("inkmate-context-"+QString::number(QCoreApplication::applicationPid()),QIODevice::ReadOnly);
+    if(!subscription.waitForConnected(3000)) return finish(false,"local context IPC connection failed");
+    QJsonObject latest;
+    auto read=[&]{
+        app.processEvents();
+        while(subscription.canReadLine()) latest=QJsonDocument::fromJson(subscription.readLine()).object();
+    };
+    auto point=[&](QPointF n){const auto r=paper->inkArea();return QPointF(r.left()+n.x()*r.width(),r.top()+n.y()*r.height());};
+    const QList<QPolygonF> sample={{{.13,.22},{.145,.25},{.16,.22}},{{.16,.22},{.14,.28},{.13,.285}},
+        {{.19,.233},{.225,.233}},{{.19,.249},{.225,.249}},{{.253,.222},{.283,.258}},{{.282,.222},{.251,.26}}};
+    auto mouse=[&](QEvent::Type type,QPointF normalized,Qt::MouseButton button,Qt::MouseButtons buttons){
+        const auto at=point(normalized);
+        QMouseEvent event(type,at,paper->mapToGlobal(at.toPoint()),button,buttons,Qt::NoModifier);
+        QApplication::sendEvent(paper,&event);
+    };
+    for(qsizetype i=0;i<sample.size()-1;++i) {
+        const auto &path=sample[i];
+        mouse(QEvent::MouseButtonPress,path.first(),Qt::LeftButton,Qt::LeftButton);
+        for(qsizetype p=1;p<path.size();++p) {
+            mouse(QEvent::MouseMove,path[p],Qt::NoButton,Qt::LeftButton);
+            read(); QThread::msleep(25);
+        }
+        mouse(QEvent::MouseButtonRelease,path.last(),Qt::LeftButton,Qt::NoButton);
+    }
+    const auto &lastPath=sample.last();
+    mouse(QEvent::MouseButtonPress,lastPath.first(),Qt::LeftButton,Qt::LeftButton);
+    for(qsizetype p=1;p<lastPath.size();++p) {
+        mouse(QEvent::MouseMove,lastPath[p],Qt::NoButton,Qt::LeftButton);
+        read(); QThread::msleep(35);
+    }
+    const int finalStrokeId=paper->activeStrokeId();
+    auto release=[&]{mouse(QEvent::MouseButtonRelease,lastPath.last(),Qt::LeftButton,Qt::NoButton);};
+    QString transcript;
+    QElapsedTimer wait; wait.start();
+    while(wait.elapsed()<30000) {
+        read();
+        const auto ocr=latest.value("ocr").toObject();
+        if(ocr.value("status").toString()=="error") {
+            release();
+            return finish(false,ocr.value("error").toString());
+        }
+        const auto snapshot=latest;
+        const auto lines=ocr.value("lines").toArray();
+        for(const auto &row:lines) {
+            const auto line=row.toObject();
+            bool containsFinalStroke=false;
+            for(const auto &id:line.value("strokeIds").toArray()) if(id.toInt()==finalStrokeId) containsFinalStroke=true;
+            const auto candidate=line.value("text").toString().trimmed();
+            if(!candidate.isEmpty() && containsFinalStroke &&
+               snapshot.value("activeStrokeId").toInt()==finalStrokeId &&
+               ocr.value("status").toString()=="current" &&
+               ocr.value("revision").toInt()==snapshot.value("revision").toInt()) transcript=candidate;
+        }
+        if(!transcript.isEmpty()) break;
+        QThread::msleep(10);
+    }
+    if(transcript.isEmpty()) {
+        release();
+        return finish(false,"no nonempty OCR transcription arrived during writing");
+    }
+    evidence.insert("activeStrokeObserved",true);
+    evidence.insert("strokeId",finalStrokeId);
+    evidence.insert("ocrRevision",latest.value("ocr").toObject().value("revision"));
+    evidence.insert("canvasRevision",latest.value("revision"));
+    release();
+    return finish(true,"local OCR updated during an unfinished stroke",transcript);
+}
+
 int main(int argc,char **argv) {
+    const bool verify=argc>=2 && QByteArray(argv[1])=="--verify-offline-ocr";
     if (argc >= 2 && QByteArray(argv[1]) == "--build-info") {
         const auto metadata = BuildMetadata::current();
         std::printf("%s\n", metadata.displayText().c_str());
@@ -463,6 +569,7 @@ int main(int argc,char **argv) {
     app.setOrganizationName("InkMate");
     app.setApplicationName("墨伴");
     Desk desk; desk.show();
+    if(verify) { app.processEvents(); return verifyOfflineOcr(app,desk); }
     if (argc >= 2 && QByteArray(argv[1]) == "--smoke-ui") {
         app.processEvents();
         return 0;

@@ -1,0 +1,46 @@
+{
+  "format": "inkmate-notebook",
+  "version": 1,
+  "id": "paper-settings-fixture",
+  "title": "paper-settings-fixture",
+  "pages": [
+    {
+      "id": "portrait-ruled",
+      "widthMm": 210,
+      "heightMm": 297,
+      "paper": "ruled",
+      "gridSpacingMm": 8,
+      "ruledSpacingMm": 9,
+      "ruledLineWidthMm": 0.35,
+      "ruledLengthMm": 170,
+      "strokes": [
+        {
+          "id": 1,
+          "tool": "pen",
+          "samples": [
+            {
+              "x": 0.25,
+              "y": 0.75,
+              "timeMs": 123,
+              "pressure": 0.6,
+              "tiltX": 3,
+              "tiltY": -2,
+              "buttons": 1
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "landscape-grid",
+      "widthMm": 297,
+      "heightMm": 210,
+      "paper": "grid",
+      "gridSpacingMm": 5,
+      "ruledSpacingMm": 8,
+      "ruledLineWidthMm": 0.3,
+      "ruledLengthMm": 180,
+      "strokes": []
+    }
+  ]
+}
