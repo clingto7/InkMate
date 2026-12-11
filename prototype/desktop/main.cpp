@@ -1,9 +1,11 @@
 #include "paper.h"
 #include "livecontext.h"
+#include "recovery.h"
 #include "paperdialog.h"
 #include <QFileDialog>
 #include <QScrollArea>
 #include <QUuid>
+#include <QStandardPaths>
 #include "buildmetadata.h"
 
 #include <cstdio>
@@ -44,6 +46,11 @@ class Desk : public QMainWindow {
     QString currentFile;
     bool loadingDocument = false;
     bool dirty = false;
+    RecoveryStore recovery{RecoveryStore::defaultRootDirectory()};
+    QString recoveryFile;
+    QString sessionId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+    std::unique_ptr<QLockFile> recoveryLock;
+    QTimer recoveryTimer;
     QString pageId = notebook.pages.first().id;
     QString freshId() const { return QUuid::createUuid().toString(QUuid::WithoutBraces); }
     void capturePage() {
@@ -59,7 +66,39 @@ class Desk : public QMainWindow {
         if(!dirty) return true;
         const auto answer=QMessageBox::warning(this,"未保存的笔记","当前笔记有未保存的更改。",QMessageBox::Save|QMessageBox::Discard|QMessageBox::Cancel,QMessageBox::Save);
         if(answer==QMessageBox::Save) { saveNotebook(); return !dirty; }
+        if(answer==QMessageBox::Discard) {
+            recoveryTimer.stop();
+            if (recoveryLock) recovery.remove(recoveryFile, *recoveryLock);
+            dirty = false;
+        }
         return answer==QMessageBox::Discard;
+    }
+    void scheduleCheckpoint() {
+        dirty = true;
+        if (!recoveryTimer.isActive()) recoveryTimer.start();
+    }
+    void loadNotebook(const Notebook &loaded, const QString &path, bool recovered) {
+        note->hide(); discussion->hide(); note->setParent(paper);
+        activePaper=paper; context->setPaper(paper);
+        loadingDocument=true; notebook=loaded; currentFile=path; pageId.clear();
+        while(QLayoutItem *item=pagesLayout->takeAt(0)) {
+            if(item->widget() && item->widget()!=paper) delete item->widget();
+            delete item;
+        }
+        paper->setParent(pagesContainer); pagesLayout->addWidget(paper);
+        bool first=true;
+        for(const auto &page:notebook.pages) {
+            if(first) {
+                first=false; pageId=page.id; paper->setProperty("pageId",page.id);
+                paper->pageMillimeters=page.millimeters; paper->paperStyle=page.paper; paper->gridSpacing=page.gridSpacing;
+                paper->ruledSpacing=page.ruledSpacing; paper->ruledWidth=page.ruledWidth; paper->ruledLength=page.ruledLength;
+                paper->setStrokes(page.strokes); paper->setFixedHeight(760); paper->setMinimumWidth(900); pagesLayout->addWidget(paper);
+            } else addPageWidget(page);
+        }
+        loadingDocument=false; dirty=recovered;
+        const QString label = path.isEmpty() ? loaded.title : QFileInfo(path).fileName();
+        setWindowTitle(recovered ? "墨伴 · 恢复 · "+label : "墨伴 · "+label);
+        activePaper=paper; pageId=notebook.pages.first().id; context->setPaper(paper); refresh(); scrollPageIntoView(paper);
     }
     void saveNotebook() {
         capturePage();
@@ -73,6 +112,7 @@ class Desk : public QMainWindow {
         }
         currentFile=path; setWindowTitle("墨伴 · "+QFileInfo(path).fileName());
         dirty=false;
+        if (!recoveryFile.isEmpty() && recoveryLock) recovery.remove(recoveryFile, *recoveryLock);
     }
     void newNotebook() {
         if(!confirmDiscard()) return;
@@ -96,25 +136,7 @@ class Desk : public QMainWindow {
         QJsonParseError parse; auto doc=QJsonDocument::fromJson(file.readAll(),&parse); QString error;
         auto loaded=Notebook::fromJson(doc.object(),&error);
         if(parse.error!=QJsonParseError::NoError || !loaded) { QMessageBox::warning(this,"打开失败",error.isEmpty()?parse.errorString():error); return; }
-        note->hide(); discussion->hide(); note->setParent(paper);
-        activePaper=paper; context->setPaper(paper);
-        loadingDocument=true; notebook=*loaded; currentFile=path; pageId.clear();
-        while(QLayoutItem *item=pagesLayout->takeAt(0)) {
-            if(item->widget() && item->widget()!=paper) { delete item->widget(); }
-            delete item;
-        }
-        paper->setParent(pagesContainer); pagesLayout->addWidget(paper);
-        bool first=true;
-        for(const auto &page:notebook.pages) {
-            if(first) {
-                first=false; pageId=page.id; paper->setProperty("pageId",page.id);
-                paper->pageMillimeters=page.millimeters; paper->paperStyle=page.paper; paper->gridSpacing=page.gridSpacing;
-                paper->ruledSpacing=page.ruledSpacing;paper->ruledWidth=page.ruledWidth;paper->ruledLength=page.ruledLength;
-                paper->setStrokes(page.strokes); paper->setFixedHeight(760); paper->setMinimumWidth(900); pagesLayout->addWidget(paper);
-            } else addPageWidget(page);
-        }
-        loadingDocument=false; dirty=false; setWindowTitle("墨伴 · "+QFileInfo(path).fileName());
-        activePaper=paper; pageId=notebook.pages.first().id; context->setPaper(paper); refresh(); scrollPageIntoView(paper);
+        loadNotebook(*loaded, path, false);
     }
     Paper *addPageWidget(const NotebookPage &page) {
         auto *canvas=new Paper(pagesContainer); canvas->setObjectName("notebookPage");
@@ -134,7 +156,7 @@ class Desk : public QMainWindow {
             }
             if(canvas==activePaper) refresh();
         };
-        canvas->inkChanged=[this,canvas]{ dirty=true; if(canvas==activePaper) context->inkChanged(); };
+        canvas->inkChanged=[this,canvas]{ scheduleCheckpoint(); if(canvas==activePaper) context->inkChanged(); };
         canvas->paletteRequested=paper->paletteRequested;
         canvas->installEventFilter(this);
         canvas->selected=[this,canvas]{
@@ -175,10 +197,40 @@ class Desk : public QMainWindow {
     void addNotebookPage() {
         capturePage(); NotebookPage page; page.id=freshId();
         if(!notebook.pages.isEmpty()) page.millimeters=notebook.pages.last().millimeters;
-        notebook.pages.append(page); dirty=true; auto *canvas=addPageWidget(page); pagesContainer->adjustSize(); activatePage(page.id); canvas->setFocus();
+        notebook.pages.append(page); scheduleCheckpoint(); auto *canvas=addPageWidget(page); pagesContainer->adjustSize(); activatePage(page.id); canvas->setFocus();
+    }
+    void checkpointNotebook() {
+        if (!dirty || !recoveryLock) return;
+        capturePage();
+        QString error;
+        if (recovery.write(recoveryFile, notebook, *recoveryLock, currentFile, &error)) {
+            status->setToolTip(QString("PID %1 · 恢复点已更新").arg(QCoreApplication::applicationPid()));
+        }
+    }
+    void offerRecovery() {
+        const auto candidates = recovery.pending();
+        for (const auto &candidate : candidates) {
+            if (candidate == recoveryFile) continue;
+            auto claim = recovery.acquire(candidate);
+            if (!claim) continue;
+            Notebook saved; QString sourcePath;
+            if (!recovery.read(candidate, &saved, &sourcePath)) continue;
+            const auto answer = QMessageBox::question(this, "发现可恢复笔记",
+                QString("是否恢复 %1 的未保存进度？").arg(saved.title),
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes);
+            if (answer == QMessageBox::Yes) {
+                recoveryLock = std::move(claim);
+                recoveryFile = candidate;
+                loadNotebook(saved, sourcePath, true);
+                break;
+            } else {
+                recovery.remove(candidate, *claim);
+                claim.reset();
+            }
+        }
     }
 protected:
-    void closeEvent(QCloseEvent *event) override { if(confirmDiscard()) event->accept(); else event->ignore(); }
+    void closeEvent(QCloseEvent *event) override { if(confirmDiscard()) { checkpointNotebook(); event->accept(); } else event->ignore(); }
     QMap<QString, QAction*> shortcutActions;
     QMenu *toolsMenu;
     QAction *shortcutSettingsAction;
@@ -359,7 +411,7 @@ public:
             PaperDialog dialog(page,this);if(dialog.exec()!=QDialog::Accepted)return;const auto configured=dialog.configuredPage();
             activePaper->pageMillimeters=configured.millimeters;activePaper->paperStyle=configured.paper;activePaper->gridSpacing=configured.gridSpacing;
             activePaper->ruledSpacing=configured.ruledSpacing;activePaper->ruledWidth=configured.ruledWidth;activePaper->ruledLength=configured.ruledLength;
-            activePaper->update();dirty=true;capturePage();
+            activePaper->update();scheduleCheckpoint();capturePage();
         });
         connect(newDocument,&QAction::triggered,this,[this]{newNotebook();});
         connect(newPage,&QAction::triggered,this,[this]{addNotebookPage();});
@@ -413,7 +465,7 @@ public:
         discussion->hide();
         paper->setProperty("pageId",pageId);
         paper->changed=[this]{capturePage(); if(activePaper==paper) refresh();};
-        paper->inkChanged=[this]{dirty=true; context->inkChanged();};
+        paper->inkChanged=[this]{scheduleCheckpoint(); context->inkChanged();};
         context->statusChanged=[this]{refresh();};
         paper->selected=[this]{
             if(activePaper!=paper) return;
@@ -424,7 +476,13 @@ public:
             if (paper->selection.isEmpty()) note->hide();
             else {hint->setText(prompt()); note->show(); positionNote();}
         };
-        paper->installEventFilter(this); refresh();
+        paper->installEventFilter(this);
+        recoveryFile = recovery.checkpointPath(notebook.id, sessionId);
+        recoveryLock = recovery.acquire(recoveryFile);
+        recoveryTimer.setSingleShot(true); recoveryTimer.setInterval(700);
+        connect(&recoveryTimer, &QTimer::timeout, this, &Desk::checkpointNotebook);
+        QTimer::singleShot(0, this, &Desk::offerRecovery);
+        refresh();
     }
 };
 

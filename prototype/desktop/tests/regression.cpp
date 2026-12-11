@@ -1,5 +1,6 @@
 #define main prototype_entry
 #include "../main.cpp"
+#include "../recovery.h"
 #undef main
 #include "../paperdialog.h"
 #include <QSignalBlocker>
@@ -40,6 +41,30 @@ int main(int argc, char **argv) {
            "legacy notebooks without brush fields use the compatible default appearance");
     auto unsupported=blankNotebook.toJson(); unsupported.insert("version",99);
     verify(!Notebook::fromJson(unsupported), "unsupported notebook versions are rejected");
+    QTemporaryDir recoveryDir;
+    qputenv("INKMATE_RECOVERY_DIR", recoveryDir.path().toLocal8Bit());
+    RecoveryStore recovery(recoveryDir.path());
+    const QString checkpoint = recovery.checkpointPath(blankNotebook.id, "session-a");
+    auto activeSession = recovery.acquire(checkpoint);
+    verify(recovery.write(checkpoint, blankNotebook, *activeSession, "/tmp/saved.inkmate"), "recovery checkpoint is written atomically");
+    const QString secondCheckpoint = recovery.checkpointPath(blankNotebook.id, "session-b");
+    auto secondSession = recovery.acquire(secondCheckpoint);
+    verify(recovery.write(secondCheckpoint, blankNotebook, *secondSession, "/tmp/other.inkmate"), "a second live session writes to its own checkpoint");
+    verify(!recovery.write(checkpoint, blankNotebook, *secondSession, "/tmp/overwrite.inkmate"),
+           "a different live session cannot overwrite an existing checkpoint");
+    verify(recovery.pending().isEmpty(), "checkpoints owned by two live sessions are hidden from recovery");
+    activeSession.reset();
+    verify(recovery.pending() == QStringList{checkpoint}, "only the terminated session checkpoint becomes recoverable");
+    auto recoveryClaim = recovery.acquire(checkpoint);
+    verify(bool(recoveryClaim) && !recovery.acquire(checkpoint), "only one process can claim a recovery checkpoint");
+    verify(!recovery.remove(secondCheckpoint, *recoveryClaim), "a recovery claim cannot delete a different session checkpoint");
+    Notebook recovered; QString recoveredSource;
+    verify(recovery.read(checkpoint, &recovered, &recoveredSource) && recoveredSource == "/tmp/saved.inkmate",
+           "recovery checkpoint is readable and retains its saved notebook destination");
+    verify(recovered.pages.size() == 1 && recovered.id == blankNotebook.id,
+           "recovery checkpoint round trip preserves notebook identity and page order");
+    verify(recovery.remove(checkpoint, *recoveryClaim) && QFileInfo::exists(secondCheckpoint),
+           "discard removes only the checkpoint owned by its claim");
     const QString fixturePath=QStringLiteral(INKMATE_TEST_FIXTURE_DIR)+"/paper-settings.inkmate";
     QFile reopenedFixture(fixturePath); verify(reopenedFixture.open(QIODevice::ReadOnly), "portable notebook fixture can be opened as a file");
     auto portableConfigured=Notebook::fromJson(QJsonDocument::fromJson(reopenedFixture.readAll()).object());
