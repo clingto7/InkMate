@@ -16,7 +16,7 @@ static void updateShortcutPresentation(QAction *action) {
 
 // Desktop interaction prototype. Which arrangement keeps writing and margin discussion within reach?
 class Desk : public QMainWindow {
-    Paper *paper = new Paper;
+    Paper *paper;
     QFrame *note = new QFrame(paper);
     QLabel *hint = new QLabel;
     QLabel *status = new QLabel;
@@ -111,7 +111,7 @@ protected:
         return QMainWindow::eventFilter(watched,event);
     }
 public:
-    Desk() {
+    Desk() : paper(new Paper) {
         setWindowTitle("墨伴 · 桌面原型");
         resize(1020,680);
         setStyleSheet(R"(
@@ -225,6 +225,10 @@ public:
 };
 
 int main(int argc,char **argv) {
+    if (argc >= 2 && QByteArray(argv[1]) == "--verify-offline-ocr") {
+        std::fprintf(stderr,"--verify-offline-ocr is not implemented for this build\n");
+        return 2;
+    }
     if (argc >= 2 && QByteArray(argv[1]) == "--build-info") {
         const auto metadata = BuildMetadata::current();
         std::printf("%s\n", metadata.displayText().c_str());

@@ -1,4 +1,5 @@
 #include "livecontext.h"
+#include "privatepython.h"
 #include <algorithm>
 #include <cstdio>
 
@@ -125,7 +126,7 @@ void LiveContext::recognize() {
     if (worker.state() == QProcess::NotRunning) {
         QFile script(":/inkmate/ocr.py");
         if (!script.open(QIODevice::ReadOnly)) { fail("找不到 OCR 脚本"); return; }
-        const auto python=qEnvironmentVariable("INKMATE_OCR_PYTHON",QString::fromUtf8(OCR_PYTHON));
+        const auto python=configurePrivatePython(worker);
         worker.start(python, {"-u","-c",QString::fromUtf8(script.readAll()),"--stream"});
     }
     worker.write(QJsonDocument(images).toJson(QJsonDocument::Compact)+'\n');
