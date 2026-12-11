@@ -22,6 +22,5 @@ HOME="$profile/home" \
 XDG_CACHE_HOME="$profile/cache" \
 XDG_CONFIG_HOME="$profile/config" \
 XDG_DATA_HOME="$profile/data" \
-QT_QPA_PLATFORM=offscreen \
 INKMATE_REQUIRE_BUNDLED_OCR=1 \
 "$app_executable" --verify-classroom-notebook
