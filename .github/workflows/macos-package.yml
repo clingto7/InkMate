@@ -4,14 +4,20 @@ on:
   push:
     branches:
       - 'ticket/4-mac'
+    tags:
+      - 'v*'
   workflow_call:
 
 permissions:
   contents: read
 
 jobs:
-  package-arm64:
+  build-upload:
     runs-on: macos-15
+    outputs:
+      version: ${{ steps.metadata.outputs.version }}
+      commit: ${{ steps.metadata.outputs.commit }}
+      artifact: ${{ steps.metadata.outputs.artifact }}
     steps:
       - uses: actions/checkout@v4
       - uses: jurplel/install-qt-action@v4
@@ -22,6 +28,7 @@ jobs:
           install-deps: false
       - uses: astral-sh/setup-uv@v5
       - name: Select preview version
+        id: metadata
         shell: bash
         run: |
           if [ "$GITHUB_REF_TYPE" = tag ]; then
@@ -29,11 +36,15 @@ jobs:
           else
             version="0.1.0-preview+${GITHUB_SHA:0:12}"
           fi
+          artifact="inkmate-macos-arm64-${version}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "commit=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
           echo "INKMATE_BUILD_VERSION=$version" >> "$GITHUB_ENV"
           echo "INKMATE_BUILD_CHANNEL=preview" >> "$GITHUB_ENV"
       - name: Build Qt application
         run: |
-          cmake -S prototype/desktop -B build/macos-package -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DINKMATE_BUILD_CHANNEL=preview -DINKMATE_BUILD_VERSION="$INKMATE_BUILD_VERSION"
+          cmake -S prototype/desktop -B build/macos-package -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DINKMATE_BUILD_CHANNEL=preview -DINKMATE_BUILD_VERSION="$INKMATE_BUILD_VERSION" -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0
           cmake --build build/macos-package --config Release
           cmake --install build/macos-package --config Release --prefix "$PWD/staging"
           mkdir -p staging/InkMatePrototype.app/Contents/Resources/ocr-runtime
@@ -41,14 +52,15 @@ jobs:
         shell: bash
         run: |
           runtime="$PWD/staging/InkMatePrototype.app/Contents/Resources/ocr-runtime"
-          mkdir -p "$runtime"
-          export UV_PYTHON_INSTALL_DIR="$runtime"
-          uv python install 3.11.14 --install-dir "$runtime"
-          python="$(uv python find --managed-python 3.11.14)"
-          case "$python" in "$runtime"/*) ;; *) echo "uv selected Python outside package runtime: $python" >&2; exit 1 ;; esac
-          mkdir -p "$runtime/bin"
-          python_relative="$(python3 -c 'import os,sys; print(os.path.relpath(sys.argv[1],sys.argv[2]))' "$python" "$runtime/bin")"
-          ln -s "$python_relative" "$runtime/bin/python3"
+          # Copy only the interpreter payload. uv's installation registry has
+          # an absolute version alias that cannot travel in a signed bundle.
+          export UV_PYTHON_INSTALL_DIR="$RUNNER_TEMP/managed-python"
+          uv python install 3.11.14
+          managed_python="$(uv python find --managed-python 3.11.14)"
+          prefix="$("$managed_python" -c 'import sys; print(sys.base_prefix)')"
+          cp -a "$prefix/." "$runtime/"
+          python="$runtime/bin/python3"
+          test -x "$python"
           uv pip install --target "$runtime/site-packages" --python "$python" --require-hashes --requirement "$PWD/prototype/desktop/requirements-macos-arm64.lock"
           PYTHONPATH="$runtime/site-packages" "$python" -c 'import pypdfium2; from pypdfium2 import raw; assert raw.FPDF_InitLibrary'
           HOME="$runtime/home" PYTHONPATH="$runtime/site-packages" "$python" -c 'from rapidocr import RapidOCR; RapidOCR()'
@@ -60,28 +72,86 @@ jobs:
           onnxruntime=1.32.0
           architecture=arm64
           EOF
-      - name: Verify installed packaged bundle offline
+          /usr/libexec/PlistBuddy -c 'Add :LSMinimumSystemVersion string 14.0' "$PWD/staging/InkMatePrototype.app/Contents/Info.plist"
+          # Embedding Qt and the OCR runtime changes the bundle contents; sign the final bundle as a whole.
+          /usr/bin/codesign --force --deep --sign - "$PWD/staging/InkMatePrototype.app"
+          /usr/bin/codesign --verify --deep --strict --verbose=2 "$PWD/staging/InkMatePrototype.app"
+      - name: Create and inspect versioned DMG
         shell: bash
         run: |
-          hdiutil create -volname InkMate -srcfolder staging -ov -format UDZO "inkmate-macos-arm64-${INKMATE_BUILD_VERSION}.dmg"
-          mkdir -p "$RUNNER_TEMP/inkmate-dmg" "$RUNNER_TEMP/Applications" "$RUNNER_TEMP/clean-home"
-          hdiutil attach "inkmate-macos-arm64-${INKMATE_BUILD_VERSION}.dmg" -nobrowse -mountpoint "$RUNNER_TEMP/inkmate-dmg"
-          ditto "$RUNNER_TEMP/inkmate-dmg/InkMatePrototype.app" "$RUNNER_TEMP/Applications/InkMatePrototype.app"
-          hdiutil detach "$RUNNER_TEMP/inkmate-dmg" -quiet
-          app="$RUNNER_TEMP/Applications/InkMatePrototype.app/Contents/MacOS/InkMatePrototype"
-          chmod -R a-w "$RUNNER_TEMP/Applications/InkMatePrototype.app"
-          /usr/bin/curl --noproxy '*' -k --connect-timeout 5 --max-time 10 -sS -o /dev/null https://1.1.1.1
-          profile='(version 1) (allow default) (deny network-outbound (remote ip)) (deny network-inbound (local ip))'
+          dmg="${{ steps.metadata.outputs.artifact }}.dmg"
+          hdiutil create -volname InkMate -srcfolder staging -ov -format UDZO "$dmg"
+          hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg-inspect"
+          app="$RUNNER_TEMP/dmg-inspect/InkMatePrototype.app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$INKMATE_BUILD_VERSION"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$app/Contents/Info.plist")" = "14.0"
+          grep -Fx "commit=$GITHUB_SHA" staging/build-info.txt
+          /usr/bin/codesign --verify --deep --strict --verbose=2 "$app"
+          file "$app/Contents/MacOS/InkMatePrototype"
+          test "$(/usr/bin/lipo -archs "$app/Contents/MacOS/InkMatePrototype")" = "arm64"
+          hdiutil detach "$RUNNER_TEMP/dmg-inspect" -quiet
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.metadata.outputs.artifact }}
+          path: ${{ steps.metadata.outputs.artifact }}.dmg
+          if-no-files-found: error
+          retention-days: 14
+
+  validate-installed-dmg:
+    needs: build-upload
+    runs-on: macos-15
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.build-upload.outputs.artifact }}
+          path: ${{ runner.temp }}/download
+      - name: Install copied app and validate offline OCR
+        shell: bash
+        env:
+          EXPECTED_VERSION: ${{ needs.build-upload.outputs.version }}
+          EXPECTED_COMMIT: ${{ needs.build-upload.outputs.commit }}
+        run: |
+          set -euo pipefail
+          dmg="$RUNNER_TEMP/download/${{ needs.build-upload.outputs.artifact }}.dmg"
+          host_macos=$(/usr/bin/sw_vers -productVersion)
+          host_major="${host_macos%%.*}"
+          [[ "$host_major" =~ ^[0-9]+$ ]] && (( host_major >= 15 ))
+          host_architecture=$(/usr/bin/uname -m)
+          test "$host_architecture" = "arm64"
+          shasum -a 256 "$dmg" | tee "$RUNNER_TEMP/dmg-sha256.txt"
+          mkdir -p "$RUNNER_TEMP/dmg" "$RUNNER_TEMP/private-home/Applications"
+          chmod 700 "$RUNNER_TEMP/private-home"
+          cd "$RUNNER_TEMP/private-home"
+          app="$RUNNER_TEMP/private-home/Applications/InkMatePrototype.app"
+          executable="$app/Contents/MacOS/InkMatePrototype"
+          expected_short_commit="${EXPECTED_COMMIT:0:12}"
+          deny_roots=(/Applications/Xcode.app /Library/Developer/CommandLineTools /Users/runner/hostedtoolcache /opt/homebrew /usr/local /Library/Frameworks/Python.framework "$GITHUB_WORKSPACE" /Users/runner/.cache /Users/runner/.local /Users/runner/Library/Caches /Users/runner/Library/Python /Users/runner/Library/Frameworks /Users/runner/Library/Application\ Support /Users/runner/Library/Developer/Xcode/DerivedData)
+          profile='(version 1) (allow default) (deny network-outbound (remote ip)) (deny network-inbound (remote ip))'
+          for root in "${deny_roots[@]}"; do
+            profile+=" (deny file-read* (subpath \"$root\"))"
+          done
+          printf '%s\n' "$profile" > "$RUNNER_TEMP/sandbox.sb"
+          cat "$RUNNER_TEMP/sandbox.sb"
+
+          # Probe remote denial after artifact download and before the sandboxed DMG copy.
           if sandbox-exec -p "$profile" /usr/bin/curl --noproxy '*' -k --connect-timeout 3 --max-time 5 -sS -o /dev/null https://1.1.1.1; then
             echo 'sandbox unexpectedly reached public IP 1.1.1.1' >&2
             exit 1
           fi
-          env -i HOME="$RUNNER_TEMP/clean-home" PATH=/usr/bin:/bin sandbox-exec -p "$profile" /usr/bin/env -i HOME="$RUNNER_TEMP/clean-home" PATH=/usr/bin:/bin "$app" --verify-offline-ocr > "$RUNNER_TEMP/offline-ocr-evidence.json"
+          # Mount and copy are also inside the remote-network-denied profile.
+          sandbox-exec -p "$profile" /bin/bash -c 'hdiutil attach "$1" -nobrowse -readonly -mountpoint "$2" && ditto "$2/InkMatePrototype.app" "$3" && hdiutil detach "$2" -quiet' _ "$dmg" "$RUNNER_TEMP/dmg" "$app"
+          chmod -R a-w "$app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$EXPECTED_VERSION"
+          /usr/bin/codesign --verify --deep --strict --verbose=2 "$app"
+          /usr/bin/codesign -dv --verbose=2 "$app" 2> "$RUNNER_TEMP/signature.txt"
+          cat "$RUNNER_TEMP/signature.txt"
+          file "$executable"
+          /usr/bin/lipo -archs "$executable" | grep -Eq '(^|[[:space:]])arm64($|[[:space:]])'
+
+          # Launch the copied app with empty environment and private HOME. Local IPC remains permitted by allow-default.
+          env -i HOME="$RUNNER_TEMP/private-home" TMPDIR="$RUNNER_TEMP" PATH=/usr/bin:/bin sandbox-exec -p "$profile" /usr/bin/env -i HOME="$RUNNER_TEMP/private-home" TMPDIR="$RUNNER_TEMP" PATH=/usr/bin:/bin "$executable" --verify-offline-ocr > "$RUNNER_TEMP/offline-ocr-evidence.json"
           cat "$RUNNER_TEMP/offline-ocr-evidence.json"
-          jq -e '.ok == true and (.transcription | type == "string" and length > 0)' "$RUNNER_TEMP/offline-ocr-evidence.json"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: inkmate-macos-arm64-${{ env.INKMATE_BUILD_VERSION }}
-          path: inkmate-macos-arm64-${{ env.INKMATE_BUILD_VERSION }}.dmg
-          if-no-files-found: error
-          retention-days: 14
+          jq --arg hostOS "$host_macos" --arg hostArchitecture "$host_architecture" '. + {hostOS: $hostOS, hostArchitecture: $hostArchitecture}' "$RUNNER_TEMP/offline-ocr-evidence.json" > "$RUNNER_TEMP/offline-ocr-evidence.with-host.json"
+          mv "$RUNNER_TEMP/offline-ocr-evidence.with-host.json" "$RUNNER_TEMP/offline-ocr-evidence.json"
+          cat "$RUNNER_TEMP/offline-ocr-evidence.json"
+          jq -e --arg version "$EXPECTED_VERSION" --arg commit "$expected_short_commit" --arg hostOS "$host_macos" --arg hostArchitecture "$host_architecture" '.ok == true and .version == $version and .commit == $commit and .hostOS == $hostOS and .hostArchitecture == $hostArchitecture and .activeStrokeObserved == true and .mode == "installed-app-offline-ocr" and (.transcription | type == "string" and length > 0)' "$RUNNER_TEMP/offline-ocr-evidence.json"
