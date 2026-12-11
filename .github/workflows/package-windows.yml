@@ -1,0 +1,196 @@
+name: Windows Offline Packages
+
+on:
+  workflow_call:
+  push:
+    branches: ["ticket/5-windows"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: package-windows-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build Windows ${{ matrix.arch }} package
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-2022
+            qt-arch: win64_msvc2022_64
+            python-arch: x64
+          - arch: arm64
+            runner: windows-11-arm
+            qt-arch: win64_msvc2022_arm64_cross_compiled
+            python-arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Derive preview package version
+        id: version
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="0.1.0-preview.${GITHUB_RUN_NUMBER}"
+          fi
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Confirm native runner architecture
+        shell: pwsh
+        run: |
+          $actual = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+          $expected = if ('${{ matrix.arch }}' -eq 'arm64') { 'Arm64' } else { 'X64' }
+          if ($actual -ne $expected) { throw "Expected native $expected runner, got $actual" }
+
+      - name: Set up native compiler toolchain
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.arch == 'arm64' && 'arm64' || 'x64' }}
+
+      - name: Install Qt 6.8.3 for target
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: 6.8.3
+          host: windows
+          target: desktop
+          arch: ${{ matrix.qt-arch }}
+          install-deps: false
+
+      - name: Set up locked CPython 3.11.9
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11.9"
+          architecture: ${{ matrix.python-arch }}
+
+      - name: Build native OCR runtime
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $arch = '${{ matrix.arch }}'
+          $runtime = Join-Path $PWD 'runtime-source'
+          $wheelhouse = Join-Path $PWD 'wheelhouse'
+          $site = Join-Path $runtime 'site-packages'
+          New-Item -ItemType Directory -Force $wheelhouse, $site | Out-Null
+          $python = (Get-Command python).Source
+          $env:INCLUDE = "$env:INCLUDE;$env:ProgramFiles(x86)/Windows Kits/10/Include/10.0.26100.0/ucrt;$env:ProgramFiles(x86)/Windows Kits/10/Include/10.0.26100.0/shared;$env:ProgramFiles(x86)/Windows Kits/10/Include/10.0.26100.0/um"
+          $embedArch = if ('${{ matrix.arch }}' -eq 'arm64') { 'arm64' } else { 'amd64' }
+          $embedUrl = "https://www.python.org/ftp/python/3.11.9/python-3.11.9-embed-$embedArch.zip"
+          Invoke-WebRequest -Uri $embedUrl -OutFile "$runtime/python-embed.zip"
+          Expand-Archive "$runtime/python-embed.zip" $runtime -Force
+          Remove-Item "$runtime/python-embed.zip"
+          $embedded = Join-Path $runtime 'python.exe'
+          $pth = Join-Path $runtime 'python311._pth'
+          if (-not (Test-Path $pth)) { throw 'Embeddable CPython python311._pth was not found' }
+          @("python311.zip", ".", "site-packages", "import site") | Set-Content $pth
+          & $python -m pip install --upgrade pip setuptools wheel
+          & $python -m pip wheel --wheel-dir $wheelhouse -r "packaging/windows/requirements-win-$arch.txt"
+          if ($LASTEXITCODE -ne 0) { throw 'Native dependency wheel build failed' }
+          if ($arch -eq 'arm64') {
+            & $python -m pip wheel --wheel-dir $wheelhouse --no-binary pyclipper,PyYAML pyclipper==1.4.0 PyYAML==6.0.3
+            if ($LASTEXITCODE -ne 0) { throw 'Native ARM64 pyclipper/PyYAML wheel build failed' }
+          }
+          & $python -m pip install --no-index --find-links $wheelhouse --target $site -r "packaging/windows/requirements-win-$arch.txt"
+          if ($LASTEXITCODE -ne 0) { throw 'Offline runtime installation failed' }
+          $runtimeInfo = & $embedded -c 'import platform; print(platform.machine())'
+          $expectedMachine = if ($arch -eq 'arm64') { 'ARM64' } else { 'AMD64' }
+          if ($runtimeInfo.Trim().ToUpperInvariant() -ne $expectedMachine) { throw "Wrong embedded Python architecture: $runtimeInfo" }
+          Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue
+          & $embedded -c 'import rapidocr, onnxruntime, cv2, pypdfium2, importlib.metadata; print(onnxruntime.__version__); print(importlib.metadata.version("pypdfium2")); print(pypdfium2.PdfiumLibrary().version)'
+          if ($LASTEXITCODE -ne 0) { throw 'Embedded runtime cannot import OCR/PDF dependencies' }
+          & $embedded -c 'from rapidocr import RapidOCR; RapidOCR()'
+          if ($LASTEXITCODE -ne 0) { throw 'RapidOCR model warmup failed' }
+          $models = Get-ChildItem "$site/rapidocr/models" -Filter '*.onnx' -Recurse
+          if (-not $models) { throw 'RapidOCR model warmup did not stage any ONNX files' }
+          @("runtime=$(& $embedded --version)", "rapidocr=3.10.1", "onnxruntime=1.32.0", "pypdfium2=5.15.2", "architecture=$runtimeInfo") | Set-Content "$runtime/runtime-versions.txt"
+          Remove-Item $wheelhouse -Recurse -Force
+
+      - name: Build Qt app and stage desktop CI layout
+        shell: bash
+        env:
+          INKMATE_BUILD_DIR: build/windows-package
+          INKMATE_BUILD_VERSION: ${{ steps.version.outputs.value }}
+          INKMATE_BUILD_CHANNEL: preview
+        run: |
+          cmake -S prototype/desktop -B "$INKMATE_BUILD_DIR" -G Ninja -DCMAKE_BUILD_TYPE=Release -DINKMATE_BUILD_VERSION="$INKMATE_BUILD_VERSION" -DINKMATE_BUILD_CHANNEL="$INKMATE_BUILD_CHANNEL"
+          cmake --build "$INKMATE_BUILD_DIR" --config Release
+          cmake --install "$INKMATE_BUILD_DIR" --config Release --prefix "$PWD/staging"
+          qt_root="$(cygpath -u "$QT_ROOT_DIR")"
+          cp "$qt_root/plugins/platforms/qwindows.dll" staging/plugins/platforms/
+          cp "$qt_root/plugins/platforms/qoffscreen.dll" staging/plugins/platforms/
+          test -f staging/bin/Qt6Widgets.dll
+          test -f staging/plugins/platforms/qwindows.dll
+          test -f staging/plugins/platforms/qoffscreen.dll
+          "$PWD/staging/bin/InkMatePrototype.exe" --build-info
+          QT_QPA_PLATFORM=offscreen "$PWD/staging/bin/InkMatePrototype.exe" --smoke-ui
+
+      - name: Assemble offline installer archive
+        shell: pwsh
+        run: python packaging/windows/package.py --version "${{ steps.version.outputs.value }}" --arch '${{ matrix.arch }}' --stage staging --runtime-source runtime-source --output "inkmate-windows-${{ matrix.arch }}-${{ github.sha }}.zip"
+
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: inkmate-windows-${{ matrix.arch }}-${{ github.sha }}
+          path: inkmate-windows-${{ matrix.arch }}-${{ github.sha }}.zip
+          if-no-files-found: error
+          retention-days: 14
+
+  validate-installed-offline-ocr:
+    name: Install and verify Windows ${{ matrix.arch }} offline OCR
+    needs: build
+    if: always()
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-2022
+          - arch: arm64
+            runner: windows-11-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download final package artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: inkmate-windows-${{ matrix.arch }}-${{ github.sha }}
+          path: package
+
+      - name: Require #4 installed-app OCR verifier
+        shell: pwsh
+        run: |
+          if (-not (Select-String -Path prototype/desktop/main.cpp -Pattern '--verify-offline-ocr' -Quiet)) {
+            throw 'BLOCKED: #4 has not supplied --verify-offline-ocr. Build artifact is retained, but acceptance validation cannot pass.'
+          }
+
+      - name: Install final artifact and verify with network blocked
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = Get-ChildItem package -Filter '*.zip' | Select-Object -First 1
+          Expand-Archive $archive.FullName package/unpacked -Force
+          $installer = Join-Path $PWD 'package/unpacked/InkMate/Install-InkMate.ps1'
+          powershell -NoProfile -ExecutionPolicy Bypass -File $installer
+          $installed = Join-Path $env:LOCALAPPDATA 'Programs/InkMate/bin/InkMatePrototype.exe'
+          $python = Join-Path $env:LOCALAPPDATA 'Programs/InkMate/bin/ocr-runtime/python.exe'
+          New-NetFirewallRule -DisplayName 'InkMate offline acceptance app' -Direction Outbound -Program $installed -Action Block | Out-Null
+          New-NetFirewallRule -DisplayName 'InkMate offline acceptance Python' -Direction Outbound -Program $python -Action Block | Out-Null
+          try {
+            $env:QT_QPA_PLATFORM = 'offscreen'
+            $result = & $installed --verify-offline-ocr
+            if ($LASTEXITCODE -ne 0) { throw 'Installed offline OCR verification failed' }
+            $evidence = ($result -join "`n") | ConvertFrom-Json
+            if ([string]::IsNullOrWhiteSpace($evidence.transcription)) { throw 'Offline verifier reported empty transcription on stdout' }
+            Write-Output "Verified transcription: $($evidence.transcription)"
+          } finally {
+            Remove-NetFirewallRule -DisplayName 'InkMate offline acceptance app' -ErrorAction SilentlyContinue
+            Remove-NetFirewallRule -DisplayName 'InkMate offline acceptance Python' -ErrorAction SilentlyContinue
+          }
