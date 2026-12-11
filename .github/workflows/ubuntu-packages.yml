@@ -127,7 +127,7 @@ jobs:
           Version: ${INKMATE_BUILD_VERSION}
           Architecture: ${{ matrix.deb-arch }}
           Maintainer: InkMate
-          Depends: libc6 (>= ${{ matrix.libc }}), libstdc++6, libgcc-s1, libgl1, libx11-6, libx11-xcb1, libxcb1, libxcb-cursor0, libxcb-icccm4, libxcb-image0, libxcb-keysyms1, libxcb-randr0, libxcb-render-util0, libxcb-shape0, libxcb-shm0, libxcb-sync1, libxcb-xfixes0, libxcb-xinerama0, libxcb-xkb1, libxkbcommon-x11-0, libxkbcommon0
+          Depends: libc6 (>= ${{ matrix.libc }}), libstdc++6, libgcc-s1, libgl1, libopengl0, libx11-6, libx11-xcb1, libxcb1, libxcb-cursor0, libxcb-icccm4, libxcb-image0, libxcb-keysyms1, libxcb-randr0, libxcb-render-util0, libxcb-shape0, libxcb-shm0, libxcb-sync1, libxcb-xfixes0, libxcb-xinerama0, libxcb-xkb1, libxkbcommon-x11-0, libxkbcommon0
           Description: InkMate offline desktop preview
            Self-contained Qt and local OCR runtime for Ubuntu desktop.
           CONTROL
@@ -153,7 +153,7 @@ jobs:
           FROM ubuntu:${{ matrix.ubuntu }}
           ENV DEBIAN_FRONTEND=noninteractive
           RUN apt-get update && apt-get install -y --no-install-recommends \
-              ca-certificates dpkg libgcc-s1 libstdc++6 libc6 libgl1 libx11-6 libx11-xcb1 \
+              ca-certificates dpkg libgcc-s1 libstdc++6 libc6 libgl1 libopengl0 libx11-6 libx11-xcb1 \
               libxcb1 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
               libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-shm0 libxcb-sync1 \
               libxcb-xfixes0 libxcb-xinerama0 libxcb-xkb1 libxkbcommon-x11-0 libxkbcommon0 \
