@@ -1,0 +1,183 @@
+name: Ubuntu packages
+
+on:
+  workflow_call:
+  push:
+    branches: [ticket/6-ubuntu]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ubuntu-packages-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    name: Ubuntu ${{ matrix.arch }} package
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-22.04
+            ubuntu: "22.04"
+            libc: "2.35"
+            qt-host: linux
+            qt-target: linux_gcc_64
+            deb-arch: amd64
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            ubuntu: "24.04"
+            libc: "2.39"
+            qt-host: linux_arm64
+            qt-target: linux_gcc_arm64
+            deb-arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build g++ dpkg-dev patchelf libgl1-mesa-dev libxkbcommon-dev libxcb-cursor-dev
+
+      - name: Install Qt 6.8.3
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: 6.8.3
+          host: ${{ matrix.qt-host }}
+          target: desktop
+          arch: ${{ matrix.qt-target }}
+          install-deps: true
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: 0.9.15
+
+      - name: Select preview build and installer version
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="0.1.0-preview.${GITHUB_RUN_NUMBER}"
+          fi
+          printf 'INKMATE_BUILD_VERSION=%s\nINKMATE_BUILD_CHANNEL=preview\n' "$version" >> "$GITHUB_ENV"
+
+      - name: Stage CPython and locked OCR dependencies
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p "$PWD/staging/lib/inkmate/ocr-runtime"
+          uv python install 3.11.14 --install-dir "$RUNNER_TEMP/inkmate-python"
+          python_dir="$(find "$RUNNER_TEMP/inkmate-python" -maxdepth 1 -type d -name 'cpython-3.11.14-linux-*' -print -quit)"
+          test -n "$python_dir"
+          cp -a "$python_dir"/. staging/lib/inkmate/ocr-runtime/
+          if [ ! -e staging/lib/inkmate/ocr-runtime/bin/python3 ]; then
+            ln -s python3.11 staging/lib/inkmate/ocr-runtime/bin/python3
+          fi
+          test -x staging/lib/inkmate/ocr-runtime/bin/python3
+          runtime="$PWD/staging/lib/inkmate/ocr-runtime"
+          uv pip install --python "$runtime/bin/python3" --require-hashes --no-deps -r "packaging/ubuntu/requirements-$(uname -m).txt"
+          "$PWD/staging/lib/inkmate/ocr-runtime/bin/python3" -c 'import rapidocr, onnxruntime, pypdfium2_raw; print(rapidocr.__version__, onnxruntime.__version__)'
+          "$PWD/staging/lib/inkmate/ocr-runtime/bin/python3" -c 'from PIL import Image; from rapidocr import RapidOCR; import numpy as np; RapidOCR()(np.full((96, 512, 3), 255, dtype=np.uint8))'
+          test -d "$runtime/lib/python3.11/site-packages/rapidocr/models"
+          find "$runtime/lib/python3.11/site-packages/rapidocr/models" -type f -name '*.onnx' -print -quit | grep -q .
+
+      - name: Build and stage Qt application
+        shell: bash
+        run: |
+          set -euxo pipefail
+          cmake -S prototype/desktop -B build/ubuntu -G Ninja -DCMAKE_BUILD_TYPE=Release -DINKMATE_BUILD_VERSION="$INKMATE_BUILD_VERSION" -DINKMATE_BUILD_CHANNEL="$INKMATE_BUILD_CHANNEL"
+          cmake --build build/ubuntu --parallel
+          cmake --install build/ubuntu --prefix "$PWD/staging"
+          mkdir -p staging/plugins/platforms
+          cp "$QT_ROOT_DIR/plugins/platforms/libqxcb.so" staging/plugins/platforms/
+          cp "$QT_ROOT_DIR/plugins/platforms/libqoffscreen.so" staging/plugins/platforms/
+          cp -L "$QT_ROOT_DIR/lib/libQt6XcbQpa.so.6" staging/lib/
+          printf '[Paths]\nPrefix=..\nPlugins=plugins\n' > staging/bin/qt.conf
+          cp prototype/desktop/ocr.py staging/lib/inkmate/ocr-runtime/ocr.py
+          QT_QPA_PLATFORM=offscreen staging/bin/InkMatePrototype --smoke-ui
+          readelf -d staging/bin/InkMatePrototype | grep -F '$ORIGIN/../lib'
+
+      - name: Assemble self-contained deb
+        shell: bash
+        run: |
+          set -euxo pipefail
+          package="$PWD/debroot"
+          mkdir -p "$package/DEBIAN" "$package/usr/lib/inkmate" "$package/usr/bin" "$package/usr/share/applications" "$package/usr/share/icons/hicolor/scalable/apps"
+          cp -a staging/. "$package/usr/lib/inkmate/"
+          cat > "$package/usr/share/applications/inkmate.desktop" <<'DESKTOP'
+          [Desktop Entry]
+          Type=Application
+          Name=InkMate
+          Name[zh_CN]=墨伴
+          Comment=Handwriting-first learning workspace
+          Exec=/usr/bin/inkmate
+          Icon=inkmate
+          Terminal=false
+          Categories=Education;Office;
+          DESKTOP
+          cat > "$package/usr/share/icons/hicolor/scalable/apps/inkmate.svg" <<'ICON'
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect x="4" y="4" width="56" height="56" rx="13" fill="#275b4d"/><path d="M18 45 45 18l4 4-27 27-7 2z" fill="#fffdf8"/><path d="M18 47 17 42l5 5z" fill="#d8a85f"/></svg>
+          ICON
+          cat > "$package/DEBIAN/control" <<CONTROL
+          Package: inkmate-preview
+          Version: ${INKMATE_BUILD_VERSION}
+          Architecture: ${{ matrix.deb-arch }}
+          Maintainer: InkMate
+          Depends: libc6 (>= ${{ matrix.libc }}), libstdc++6, libgcc-s1, libgl1, libx11-6, libx11-xcb1, libxcb1, libxcb-cursor0, libxcb-icccm4, libxcb-image0, libxcb-keysyms1, libxcb-randr0, libxcb-render-util0, libxcb-shape0, libxcb-shm0, libxcb-sync1, libxcb-xfixes0, libxcb-xinerama0, libxcb-xkb1, libxkbcommon-x11-0, libxkbcommon0
+          Description: InkMate offline desktop preview
+          Self-contained Qt and local OCR runtime for Ubuntu desktop.
+          CONTROL
+          cat > "$package/usr/bin/inkmate" <<'LAUNCHER'
+          #!/bin/sh
+          exec /usr/lib/inkmate/bin/InkMatePrototype "$@"
+          LAUNCHER
+          chmod 755 "$package/usr/bin/inkmate"
+          dpkg-deb --build --root-owner-group "$package" "inkmate-ubuntu-${{ matrix.arch }}.deb"
+
+      - name: Build runtime-only desktop test image
+        shell: bash
+        run: |
+          set -euxo pipefail
+          cat > "$RUNNER_TEMP/Dockerfile.ubuntu-runtime" <<'DOCKERFILE'
+          FROM ubuntu:${{ matrix.ubuntu }}
+          ENV DEBIAN_FRONTEND=noninteractive
+          RUN apt-get update && apt-get install -y --no-install-recommends \
+              ca-certificates dpkg libgcc-s1 libstdc++6 libc6 libgl1 libx11-6 libx11-xcb1 \
+              libxcb1 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+              libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-shm0 libxcb-sync1 \
+              libxcb-xfixes0 libxcb-xinerama0 libxcb-xkb1 libxkbcommon-x11-0 libxkbcommon0 \
+              libfontconfig1 libfreetype6 libdbus-1-3 libegl1 libxext6 libxrender1 jq passwd \
+              && rm -rf /var/lib/apt/lists/*
+          DOCKERFILE
+          docker build --platform "linux/${{ matrix.arch == 'x64' && 'amd64' || 'arm64' }}" -f "$RUNNER_TEMP/Dockerfile.ubuntu-runtime" -t inkmate-ubuntu-runtime:${{ matrix.ubuntu }} .
+
+      - name: Offline install and installed-app OCR acceptance
+        shell: bash
+        run: |
+          set -euxo pipefail
+          docker run --rm --network=none \
+            --mount "type=bind,src=$PWD/inkmate-ubuntu-${{ matrix.arch }}.deb,dst=/tmp/inkmate.deb,readonly" \
+            inkmate-ubuntu-runtime:${{ matrix.ubuntu }} bash -euc '
+              mkdir -p /tmp/empty-home /tmp/empty-cache
+              useradd --create-home learner
+              install -d -o learner -g learner -m 700 /home/learner/empty-cache
+              rm -rf /root/.cache
+              dpkg -i /tmp/inkmate.deb
+              test -x /usr/lib/inkmate/lib/inkmate/ocr-runtime/bin/python3
+              test -f /usr/share/applications/inkmate.desktop
+              test "$(dpkg-deb -f /tmp/inkmate.deb Version)" = "$(sed -n "s/^version=//p" /usr/lib/inkmate/build-info.txt)"
+              output=$(runuser -u learner -- env -i HOME=/home/learner XDG_CACHE_HOME=/home/learner/empty-cache PATH=/usr/bin:/bin QT_QPA_PLATFORM=offscreen /usr/bin/inkmate --verify-offline-ocr)
+              printf "%s\n" "$output" | jq -e 'type == "object" and ([paths(scalars) as $path | select(($path[-1] | tostring | test("text|transcription"; "i"))) | getpath($path) | select(type == "string" and length > 0)] | length > 0)' >/dev/null
+              printf "%s\\n" "$output"
+            '
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: inkmate-ubuntu-${{ matrix.arch }}-${{ github.sha }}
+          path: inkmate-ubuntu-${{ matrix.arch }}.deb
+          if-no-files-found: error
+          retention-days: 14
