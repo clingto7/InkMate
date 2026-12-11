@@ -42,8 +42,8 @@ class WindowsPackagingContractTests(unittest.TestCase):
             write_pe(stage / "bin/InkMatePrototype.exe", 0x8664)
             (stage / "build-info.txt").write_text("version=0.1.0\n")
             (stage / "plugins/platforms").mkdir(parents=True)
-            (stage / "plugins/platforms/qwindows.dll").touch()
-            (stage / "plugins/platforms/qoffscreen.dll").touch()
+            write_pe(stage / "plugins/platforms/qwindows.dll", 0x8664)
+            write_pe(stage / "plugins/platforms/qoffscreen.dll", 0x8664)
             with self.assertRaisesRegex(ValueError, "missing"):
                 package.validate_stage(stage, "x64")
             write_pe(stage / "bin/ocr-runtime/python.exe", 0x8664)

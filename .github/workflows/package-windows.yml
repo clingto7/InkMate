@@ -124,6 +124,21 @@ jobs:
           cmake --build "$INKMATE_BUILD_DIR" --config Release
           cmake --install "$INKMATE_BUILD_DIR" --config Release --prefix "$PWD/staging"
           qt_root="$(cygpath -u "$QT_ROOT_DIR")"
+          if [ "${{ matrix.arch }}" = arm64 ]; then
+            # The cross Qt kit deploys with an x64 host tool. Keep its file
+            # selection, but take runtime libraries and plugins from target Qt.
+            for dest in staging/bin/*.dll staging/plugins/*/*.dll; do
+              rel="${dest#staging/}"
+              if [ -f "$qt_root/$rel" ]; then
+                cp "$qt_root/$rel" "$dest"
+              else
+                case "$rel" in
+                  bin/opengl32sw.dll|bin/dxcompiler.dll|bin/dxil.dll) rm "$dest" ;;
+                  *) echo "ARM64 Qt SDK missing $rel" >&2; exit 1 ;;
+                esac
+              fi
+            done
+          fi
           cp "$qt_root/plugins/platforms/qwindows.dll" staging/plugins/platforms/
           cp "$qt_root/plugins/platforms/qoffscreen.dll" staging/plugins/platforms/
           test -f staging/bin/Qt6Widgets.dll

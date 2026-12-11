@@ -54,6 +54,7 @@ def validate_stage(stage: pathlib.Path, arch: str) -> None:
     if not pdfium:
         raise ValueError("staged OCR runtime contains no pypdfium2 native PDFium library")
     binaries = [stage / "bin/InkMatePrototype.exe", runtime / "python.exe"]
+    binaries += list((stage / "bin").glob("Qt6*.dll")) + list((stage / "plugins").rglob("*.dll"))
     binaries += list(runtime.rglob("*.dll")) + list(runtime.rglob("*.pyd"))
     for binary in binaries:
         machine = pe_machine(binary)
