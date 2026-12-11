@@ -191,6 +191,7 @@ QJsonObject LiveContext::snapshot() const {
                     {"status",failure.isEmpty() ? (revision==recognizedRevision ? "current" : "pending") : "error"}};
     if (!failure.isEmpty()) ocr.insert("error",failure);
     return {{"revision",qint64(revision)},{"activeStrokeId",paper->activeStrokeId()},
+            {"pageId",paper->property("pageId").toString()},
             {"strokes",paper->readStrokes(ids)},{"ocr",ocr}};
 }
 
