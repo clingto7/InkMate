@@ -1,5 +1,6 @@
 #include "paper.h"
 #include "livecontext.h"
+#include "paperdialog.h"
 #include <QFileDialog>
 #include <QScrollArea>
 #include <QUuid>
@@ -49,6 +50,7 @@ class Desk : public QMainWindow {
             for (auto &page : notebook.pages) if(canvas->property("pageId").toString()==page.id) {
                 page.strokes=canvas->strokes; page.millimeters=canvas->pageMillimeters;
                 page.paper=canvas->paperStyle; page.gridSpacing=canvas->gridSpacing;
+                page.ruledSpacing=canvas->ruledSpacing; page.ruledWidth=canvas->ruledWidth; page.ruledLength=canvas->ruledLength;
             }
     }
     bool confirmDiscard() {
@@ -80,6 +82,7 @@ class Desk : public QMainWindow {
         }
         notebook=Notebook::create(); pageId=notebook.pages.first().id; currentFile.clear();
         paper->setProperty("pageId",pageId); paper->pageMillimeters={297,210}; paper->paperStyle="blank"; paper->gridSpacing=8;
+        paper->ruledSpacing=8; paper->ruledWidth=.3; paper->ruledLength=180;
         paper->setStrokes({}); paper->setFixedHeight(760); paper->setMinimumWidth(900); pagesLayout->addWidget(paper);
         dirty=false; setWindowTitle("墨伴 · 独立笔记"); context->setPaper(paper); refresh(); scrollPageIntoView(paper);
     }
@@ -104,6 +107,7 @@ class Desk : public QMainWindow {
             if(first) {
                 first=false; pageId=page.id; paper->setProperty("pageId",page.id);
                 paper->pageMillimeters=page.millimeters; paper->paperStyle=page.paper; paper->gridSpacing=page.gridSpacing;
+                paper->ruledSpacing=page.ruledSpacing;paper->ruledWidth=page.ruledWidth;paper->ruledLength=page.ruledLength;
                 paper->setStrokes(page.strokes); paper->setFixedHeight(760); paper->setMinimumWidth(900); pagesLayout->addWidget(paper);
             } else addPageWidget(page);
         }
@@ -114,6 +118,7 @@ class Desk : public QMainWindow {
         auto *canvas=new Paper(pagesContainer); canvas->setObjectName("notebookPage");
         canvas->setProperty("pageId",page.id);
         canvas->pageMillimeters=page.millimeters; canvas->paperStyle=page.paper; canvas->gridSpacing=page.gridSpacing;
+        canvas->ruledSpacing=page.ruledSpacing;canvas->ruledWidth=page.ruledWidth;canvas->ruledLength=page.ruledLength;
         canvas->setStrokes(page.strokes); canvas->tool=paper->tool; canvas->setFixedHeight(760); canvas->setMinimumWidth(900);
         pagesLayout->addWidget(canvas); canvas->setMinimumWidth(900);
         canvas->changed=[this,canvas,pageIdForPage=page.id]{
@@ -325,6 +330,15 @@ public:
         QAction *newPage=documentMenu->addAction("添加下一页");
         QAction *save=documentMenu->addAction("保存笔记…");
         QAction *open=documentMenu->addAction("打开笔记…");
+        QAction *paperSettings=documentMenu->addAction("纸张设置…"); paperSettings->setObjectName("paperSettings");
+        connect(paperSettings,&QAction::triggered,this,[this]{
+            NotebookPage page;page.id=pageId;page.millimeters=activePaper->pageMillimeters;page.paper=activePaper->paperStyle;
+            page.gridSpacing=activePaper->gridSpacing;page.ruledSpacing=activePaper->ruledSpacing;page.ruledWidth=activePaper->ruledWidth;page.ruledLength=activePaper->ruledLength;
+            PaperDialog dialog(page,this);if(dialog.exec()!=QDialog::Accepted)return;const auto configured=dialog.configuredPage();
+            activePaper->pageMillimeters=configured.millimeters;activePaper->paperStyle=configured.paper;activePaper->gridSpacing=configured.gridSpacing;
+            activePaper->ruledSpacing=configured.ruledSpacing;activePaper->ruledWidth=configured.ruledWidth;activePaper->ruledLength=configured.ruledLength;
+            activePaper->update();dirty=true;capturePage();
+        });
         connect(newDocument,&QAction::triggered,this,[this]{newNotebook();});
         connect(newPage,&QAction::triggered,this,[this]{addNotebookPage();});
         connect(save,&QAction::triggered,this,[this]{saveNotebook();});
