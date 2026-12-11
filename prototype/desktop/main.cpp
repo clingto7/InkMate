@@ -1,8 +1,11 @@
 #include "paper.h"
+#include "pdfdocument.h"
 #include "livecontext.h"
 #include "recovery.h"
 #include "paperdialog.h"
+#include "livecontext.h"
 #include <QFileDialog>
+#include <QCryptographicHash>
 #include <QScrollArea>
 #include <QUuid>
 #include <QStandardPaths>
@@ -198,30 +201,73 @@ class Desk : public QMainWindow {
         dirty = true;
         if (!recoveryTimer.isActive()) recoveryTimer.start();
     }
-    void loadNotebook(const Notebook &loaded, const QString &path, bool recovered) {
+    bool prepareSourcePages(Notebook &candidate, const QList<PdfRenderedPage> &rendered, QString *error) {
+        if(candidate.embeddedPdf.isEmpty()) {
+            for(const auto &page:candidate.pages) if(page.sourcePdfPage>=0) {
+                if(error) *error="Notebook references PDF pages without embedded PDF bytes";
+                return false;
+            }
+            return true;
+        }
+        if(rendered.isEmpty()) {
+            if(error) *error="The PDF contains no pages";
+            return false;
+        }
+        const auto hash=QCryptographicHash::hash(candidate.embeddedPdf,QCryptographicHash::Sha256).toHex();
+        for(auto &page:candidate.pages) {
+            if(page.sourcePdfPage<0) continue;
+            if(page.sourcePdfPage>=rendered.size()) {
+                if(error) *error="Notebook page refers to a missing source PDF page";
+                return false;
+            }
+            page.sourcePagePng=rendered[page.sourcePdfPage].png;
+            page.sourcePageCacheKey=QString::fromLatin1(hash)+":"+QString::number(page.sourcePdfPage);
+        }
+        return true;
+    }
+    bool installNotebook(const Notebook &candidate, const QString &path, bool recovered) {
+        if(candidate.pages.isEmpty()) return false;
         note->hide(); discussion->hide(); note->setParent(paper);
         activePaper=paper; context->setPaper(paper);
-        loadingDocument=true; notebook=loaded; currentFile=path; pageId.clear();
+        loadingDocument=true; notebook=candidate; currentFile=path; pageId.clear();
         while(QLayoutItem *item=pagesLayout->takeAt(0)) {
             if(item->widget() && item->widget()!=paper) delete item->widget();
             delete item;
         }
-        paper->setParent(pagesContainer); pagesLayout->addWidget(paper);
+        paper->setParent(pagesContainer);
         bool first=true;
         for(const auto &page:notebook.pages) {
             if(first) {
                 first=false; pageId=page.id; paper->setProperty("pageId",page.id);
+                paper->setProperty("sourcePdfPage",page.sourcePdfPage);
                 paper->pageMillimeters=page.millimeters; paper->paperStyle=page.paper; paper->gridSpacing=page.gridSpacing;
                 paper->ruledSpacing=page.ruledSpacing; paper->ruledWidth=page.ruledWidth; paper->ruledLength=page.ruledLength;
-                paper->setStrokes(page.strokes); paper->tool=Tool::Pen;
-                paper->brushAppearance=brushes->appearance(Tool::Pen);
-                paper->setDisplaySize({900,760}); pagesLayout->addWidget(paper);
+                paper->sourcePagePng=page.sourcePagePng; paper->sourcePageCacheKey=page.sourcePageCacheKey;
+                paper->tool=Tool::Pen; paper->brushAppearance=brushes->appearance(Tool::Pen);
+                paper->setStrokes(page.strokes); paper->setDisplaySize({900,760}); pagesLayout->addWidget(paper);
             } else addPageWidget(page);
         }
         loadingDocument=false; dirty=recovered;
-        const QString label = path.isEmpty() ? loaded.title : QFileInfo(path).fileName();
+        const QString label = path.isEmpty() ? candidate.title : QFileInfo(path).fileName();
         setWindowTitle(recovered ? "墨伴 · 恢复 · "+label : "墨伴 · "+label);
         activePaper=paper; pageId=notebook.pages.first().id; context->setPaper(paper); refresh(); updatePageGeometry(); fitPages(); scrollPageIntoView(paper);
+        return true;
+    }
+    bool loadNotebook(const Notebook &loaded, const QString &path, bool recovered) {
+        Notebook candidate=loaded;
+        QList<PdfRenderedPage> rendered;
+        if(!candidate.embeddedPdf.isEmpty()) {
+            QString error;
+            const auto result=PdfDocument::render(candidate.embeddedPdf,&error);
+            if(!result) { QMessageBox::warning(this,recovered?"恢复失败":"打开失败",error); return false; }
+            rendered=*result;
+        }
+        QString error;
+        if(!prepareSourcePages(candidate,rendered,&error)) {
+            QMessageBox::warning(this,recovered?"恢复失败":"打开失败",error);
+            return false;
+        }
+        return installNotebook(candidate,path,recovered);
     }
     void saveNotebook() {
         capturePage();
@@ -246,8 +292,10 @@ class Desk : public QMainWindow {
             delete item;
         }
         notebook=Notebook::create(); pageId=notebook.pages.first().id; currentFile.clear();
-        paper->setProperty("pageId",pageId); paper->pageMillimeters={297,210}; paper->paperStyle="blank"; paper->gridSpacing=8;
+        paper->setProperty("pageId",pageId); paper->setProperty("sourcePdfPage",-1);
+        paper->pageMillimeters={297,210}; paper->paperStyle="blank"; paper->gridSpacing=8;
         paper->ruledSpacing=8; paper->ruledWidth=.3; paper->ruledLength=180;
+        paper->sourcePagePng.clear(); paper->sourcePageCacheKey.clear();
         paper->setStrokes({}); paper->setDisplaySize({900,760}); pagesLayout->addWidget(paper); fitPages();
         dirty=false; setWindowTitle("墨伴 · 独立笔记"); context->setPaper(paper); refresh(); scrollPageIntoView(paper);
     }
@@ -259,13 +307,38 @@ class Desk : public QMainWindow {
         QJsonParseError parse; auto doc=QJsonDocument::fromJson(file.readAll(),&parse); QString error;
         auto loaded=Notebook::fromJson(doc.object(),&error);
         if(parse.error!=QJsonParseError::NoError || !loaded) { QMessageBox::warning(this,"打开失败",error.isEmpty()?parse.errorString():error); return; }
-        loadNotebook(*loaded, path, false); updatePageGeometry(); fitPages();
+        loadNotebook(*loaded, path, false);
+    }
+    void importPdfNotebook() {
+        const QString path=QFileDialog::getOpenFileName(this,"导入 PDF 讲义",{},"PDF 讲义 (*.pdf)");
+        if(path.isEmpty()) return;
+        QFile file(path);
+        if(!file.open(QIODevice::ReadOnly)) { QMessageBox::warning(this,"导入失败","无法读取 PDF 讲义。"); return; }
+        Notebook imported;
+        imported.id=freshId(); imported.title=QFileInfo(path).completeBaseName(); imported.embeddedPdf=file.readAll();
+        QString error;
+        const auto rendered=PdfDocument::render(imported.embeddedPdf,&error);
+        if(!rendered) { QMessageBox::warning(this,"导入失败",error); return; }
+        imported.pages.clear();
+        for(int index=0;index<rendered->size();++index) {
+            NotebookPage page;
+            page.id=freshId(); page.sourcePdfPage=index;
+            page.millimeters=rendered->at(index).sizeMillimeters;
+            imported.pages.append(page);
+        }
+        if(!prepareSourcePages(imported,*rendered,&error)) { QMessageBox::warning(this,"导入失败",error); return; }
+        if(!confirmDiscard()) return;
+        installNotebook(imported,{},false);
+        if (notebook.id == imported.id) scheduleCheckpoint();
+        setWindowTitle("墨伴 · "+imported.title);
     }
     Paper *addPageWidget(const NotebookPage &page) {
         auto *canvas=new Paper(pagesContainer); canvas->setObjectName("notebookPage");
         canvas->setProperty("pageId",page.id);
+        canvas->setProperty("sourcePdfPage",page.sourcePdfPage);
         canvas->pageMillimeters=page.millimeters; canvas->paperStyle=page.paper; canvas->gridSpacing=page.gridSpacing;
-        canvas->ruledSpacing=page.ruledSpacing;canvas->ruledWidth=page.ruledWidth;canvas->ruledLength=page.ruledLength;
+        canvas->ruledSpacing=page.ruledSpacing; canvas->ruledWidth=page.ruledWidth; canvas->ruledLength=page.ruledLength;
+        canvas->sourcePagePng=page.sourcePagePng; canvas->sourcePageCacheKey=page.sourcePageCacheKey;
         canvas->setStrokes(page.strokes); canvas->tool=paper->tool;
         canvas->brushAppearance=brushes->appearance(canvas->tool);
         canvas->setDisplaySize({900,760});
@@ -529,6 +602,7 @@ public:
         head->addWidget(title); head->addStretch();
         auto documentMenu=new QMenu("笔记",this);
         QAction *newDocument=documentMenu->addAction("新建笔记");
+        QAction *importPdf=documentMenu->addAction("导入 PDF 讲义…");
         QAction *newPage=documentMenu->addAction("添加下一页");
         QAction *save=documentMenu->addAction("保存笔记…");
         QAction *open=documentMenu->addAction("打开笔记…");
@@ -537,14 +611,20 @@ public:
         connect(fitAction,&QAction::triggered,this,&Desk::fitPages);
         QAction *paperSettings=documentMenu->addAction("纸张设置…"); paperSettings->setObjectName("paperSettings");
         connect(paperSettings,&QAction::triggered,this,[this]{
-            NotebookPage page;page.id=pageId;page.millimeters=activePaper->pageMillimeters;page.paper=activePaper->paperStyle;
-            page.gridSpacing=activePaper->gridSpacing;page.ruledSpacing=activePaper->ruledSpacing;page.ruledWidth=activePaper->ruledWidth;page.ruledLength=activePaper->ruledLength;
-            PaperDialog dialog(page,this);if(dialog.exec()!=QDialog::Accepted)return;const auto configured=dialog.configuredPage();
-            activePaper->pageMillimeters=configured.millimeters;activePaper->paperStyle=configured.paper;activePaper->gridSpacing=configured.gridSpacing;
-            activePaper->ruledSpacing=configured.ruledSpacing;activePaper->ruledWidth=configured.ruledWidth;activePaper->ruledLength=configured.ruledLength;
-            activePaper->update();scheduleCheckpoint();capturePage(); updatePageGeometry();
+            NotebookPage page; page.id=pageId; page.millimeters=activePaper->pageMillimeters; page.paper=activePaper->paperStyle;
+            page.gridSpacing=activePaper->gridSpacing; page.ruledSpacing=activePaper->ruledSpacing;
+            page.ruledWidth=activePaper->ruledWidth; page.ruledLength=activePaper->ruledLength;
+            PaperDialog dialog(page,this);
+            if(dialog.exec()!=QDialog::Accepted) return;
+            const auto configured=dialog.configuredPage();
+            activePaper->pageMillimeters=configured.millimeters; activePaper->paperStyle=configured.paper;
+            activePaper->gridSpacing=configured.gridSpacing; activePaper->ruledSpacing=configured.ruledSpacing;
+            activePaper->ruledWidth=configured.ruledWidth; activePaper->ruledLength=configured.ruledLength;
+            scheduleCheckpoint();
+            updatePageGeometry(); activePaper->update(); capturePage();
         });
         connect(newDocument,&QAction::triggered,this,[this]{newNotebook();});
+        connect(importPdf,&QAction::triggered,this,[this]{importPdfNotebook();});
         connect(newPage,&QAction::triggered,this,[this]{addNotebookPage();});
         connect(save,&QAction::triggered,this,[this]{saveNotebook();});
         connect(open,&QAction::triggered,this,[this]{openNotebook();});
@@ -598,6 +678,7 @@ public:
         connect(send,&QPushButton::clicked,this,submit); connect(question,&QLineEdit::returnPressed,this,submit);
         discussion->hide();
         paper->setProperty("pageId",pageId);
+        paper->setProperty("sourcePdfPage",-1);
         paper->changed=[this]{capturePage(); if(activePaper==paper) refresh();};
         paper->inkChanged=[this]{scheduleCheckpoint(); context->inkChanged();};
         context->statusChanged=[this]{refresh();};

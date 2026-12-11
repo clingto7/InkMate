@@ -29,12 +29,16 @@ struct NotebookPage {
     qreal ruledSpacing = 8;
     qreal ruledWidth = 0.3;
     qreal ruledLength = 180;
+    int sourcePdfPage = -1;
+    QByteArray sourcePagePng;
+    QString sourcePageCacheKey;
     QList<Stroke> strokes;
 };
 
 struct Notebook {
     QString id;
     QString title = "独立笔记";
+    QByteArray embeddedPdf;
     QList<NotebookPage> pages;
     static Notebook create();
     QJsonObject toJson() const;
@@ -57,6 +61,8 @@ public:
     qreal ruledSpacing = 8;
     qreal ruledWidth = 0.3;
     qreal ruledLength = 180;
+    QByteArray sourcePagePng;
+    QString sourcePageCacheKey;
     QList<int> selection;
     QString inputStatus = "等待输入";
     void undo();
