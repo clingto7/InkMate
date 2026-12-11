@@ -1,0 +1,75 @@
+#include "../paper.h"
+#include <QtTest>
+#include <QTemporaryDir>
+
+int main(int argc,char **argv) {
+    QApplication app(argc,argv);
+    app.setOrganizationName("InkMate"); app.setApplicationName("InkMate focused brush test");
+    QTemporaryDir settingsDir, notebookDir;
+    QSettings::setPath(QSettings::NativeFormat,QSettings::UserScope,settingsDir.path());
+
+    BrushPanel panel;
+    auto *width=panel.findChild<QDoubleSpinBox*>("brushWidth");
+    auto *pressure=panel.findChild<QCheckBox*>("brushPressure");
+    auto *color=panel.findChild<QPushButton*>("brushColor");
+    auto *presets=panel.findChild<QComboBox*>("brushPresets");
+    auto *name=panel.findChild<QLineEdit*>("brushPresetName");
+    auto *save=panel.findChild<QPushButton*>("saveBrushPreset");
+    if(!width || !pressure || !color || !presets || !name || !save) return 1;
+    QTimer::singleShot(0,[&]{
+        if(auto *dialog=qobject_cast<QColorDialog*>(QApplication::activeModalWidget())) {
+            dialog->setCurrentColor(QColor("#e05080")); dialog->accept();
+        }
+    });
+    color->click(); app.processEvents();
+    width->setValue(32); pressure->setChecked(false);
+    name->setText("Wide marker"); save->click();
+    panel.setTool(Tool::Marker);
+    presets->setCurrentText("Wide marker");
+    const auto marker=panel.appearance(Tool::Marker);
+    if(marker.width!=32 || marker.pressureSensitive || marker.color!=QColor("#e05080")) return 2;
+    BrushPanel restarted;
+    if(restarted.findChild<QComboBox*>("brushPresets")->findText("Wide marker")<0) return 3;
+
+    Paper paper;
+    paper.resize(900,620);
+    paper.pageMillimeters={297,210};
+    Stroke stroke{1,Tool::Marker,{},marker};
+    stroke.samples={{{.2,.5},1,.1,{},{}},{{.4,.5},2,.9,{},{}},{{.6,.5},3,.1,{},{}}};
+    paper.setStrokes({stroke});
+    QImage rendered(paper.size(),QImage::Format_ARGB32_Premultiplied); rendered.fill(Qt::white);
+    paper.render(&rendered);
+    const auto area=paper.inkArea();
+    const auto centerPixel=[&](qreal x){return rendered.pixelColor(qRound(area.left()+x*area.width()),qRound(area.top()+.5*area.height()));};
+    const auto straight=centerPixel(.30), joint=centerPixel(.40);
+    if(qAbs(straight.red()-joint.red())>3 || qAbs(straight.green()-joint.green())>3 ||
+       qAbs(straight.blue()-joint.blue())>3) return 4;
+    paper.selection={1};
+    const auto bounds=paper.selectionBounds();
+    const auto centerline=QRectF(QPointF(area.left()+.2*area.width(),area.top()+.5*area.height()),
+                                 QPointF(area.left()+.6*area.width(),area.top()+.5*area.height())).normalized();
+    if(bounds.width()<centerline.width()+30 || paper.strokeImage({1}).width()<centerline.width()+30) return 5;
+
+    Notebook notebook=Notebook::create();
+    notebook.pages.first().strokes={stroke};
+    const auto path=notebookDir.filePath("brushes.inkmate");
+    QFile file(path);
+    if(!file.open(QIODevice::WriteOnly) || file.write(QJsonDocument(notebook.toJson()).toJson())<0) return 6;
+    file.close();
+    if(!file.open(QIODevice::ReadOnly)) return 7;
+    const auto reopened=Notebook::fromJson(QJsonDocument::fromJson(file.readAll()).object());
+    if(!reopened || reopened->pages.first().strokes.first().brush.width!=32 ||
+       reopened->pages.first().strokes.first().brush.color!=QColor("#e05080") ||
+       reopened->pages.first().strokes.first().brush.pressureSensitive) return 8;
+
+    auto legacy=notebook.toJson();
+    auto page=legacy.value("pages").toArray().first().toObject();
+    auto oldStroke=page.value("strokes").toArray().first().toObject(); oldStroke.remove("brush");
+    page.insert("strokes",QJsonArray{oldStroke}); legacy.insert("pages",QJsonArray{page});
+    const auto oldNotebook=Notebook::fromJson(legacy);
+    if(!oldNotebook || oldNotebook->pages.first().strokes.first().brush.width!=12 ||
+       oldNotebook->pages.first().strokes.first().brush.color!=QColor("#f6c03e")) return 9;
+
+    qInfo("focused brush controls, uniform alpha rendering, bounds, and portable save/reopen passed");
+    return 0;
+}

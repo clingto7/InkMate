@@ -33,6 +33,7 @@ class Desk : public QMainWindow {
     QAction *redoAction;
     QMap<QString, QStringList> threads;
     QToolBar *tools = new QToolBar("写画工具",this);
+    BrushPanel *brushes = nullptr;
     QList<QAction*> implements;
     Notebook notebook = Notebook::create();
     QScrollArea *pagesView = new QScrollArea;
@@ -114,7 +115,9 @@ class Desk : public QMainWindow {
         auto *canvas=new Paper(pagesContainer); canvas->setObjectName("notebookPage");
         canvas->setProperty("pageId",page.id);
         canvas->pageMillimeters=page.millimeters; canvas->paperStyle=page.paper; canvas->gridSpacing=page.gridSpacing;
-        canvas->setStrokes(page.strokes); canvas->tool=paper->tool; canvas->setFixedHeight(760); canvas->setMinimumWidth(900);
+        canvas->setStrokes(page.strokes); canvas->tool=paper->tool;
+        canvas->brushAppearance=brushes->appearance(canvas->tool);
+        canvas->setFixedHeight(760); canvas->setMinimumWidth(900);
         pagesLayout->addWidget(canvas); canvas->setMinimumWidth(900);
         canvas->changed=[this,canvas,pageIdForPage=page.id]{
             for(auto &entry:notebook.pages) if(entry.id==pageIdForPage) entry.strokes=canvas->strokes;
@@ -290,7 +293,14 @@ public:
         auto addTool = [&](QString label,QString key,Tool mode,QString id) {
             QAction *a=tools->addAction(label); a->setCheckable(true); registerShortcut(a,id,key);
             group->addAction(a); implements.append(a);
-            connect(a,&QAction::triggered,this,[this,mode]{for(auto *widget:pagesContainer->findChildren<QWidget*>()) if(auto *canvas=dynamic_cast<Paper*>(widget)) canvas->tool=mode;});
+            connect(a,&QAction::triggered,this,[this,mode]{
+                for(auto *widget:pagesContainer->findChildren<QWidget*>()) if(auto *canvas=dynamic_cast<Paper*>(widget)) canvas->tool=mode;
+                if(mode==Tool::Pen || mode==Tool::Marker) {
+                    brushes->setTool(mode);
+                    for(auto *widget:pagesContainer->findChildren<QWidget*>())
+                        if(auto *canvas=dynamic_cast<Paper*>(widget)) canvas->brushAppearance=brushes->appearance(mode);
+                }
+            });
         };
         addTool("钢笔","P",Tool::Pen,"pen"); addTool("荧光笔","H",Tool::Marker,"marker");
         addTool("整笔擦","E",Tool::Eraser,"eraser"); addTool("圈选","S",Tool::Lasso,"lasso");
@@ -316,6 +326,12 @@ public:
 
         auto desk=new QWidget; desk->setObjectName("desk"); setCentralWidget(desk);
         auto column=new QVBoxLayout(desk); column->setContentsMargins(22,16,22,10);
+        brushes=new BrushPanel(desk);
+        paper->brushAppearance=brushes->appearance(Tool::Pen);
+        brushes->appearanceChanged=[this](Tool tool,BrushAppearance appearance){
+            for(auto *widget:pagesContainer->findChildren<QWidget*>())
+                if(auto *canvas=dynamic_cast<Paper*>(widget)) if(canvas->tool==tool) canvas->brushAppearance=appearance;
+        };
         auto head=new QHBoxLayout;
         auto title=new QLabel("墨伴   /   草稿纸"); title->setObjectName("docTitle");
         QFont heading=title->font(); heading.setPointSize(19); heading.setBold(true); title->setFont(heading);
@@ -337,6 +353,7 @@ public:
             addToolBar(positions[i],tools); refresh();
         });
         head->addWidget(layoutChoice); column->addLayout(head);
+        column->addWidget(brushes);
         auto body=new QHBoxLayout; body->setSpacing(12); column->addLayout(body,1);
         pagesContainer->setObjectName("notebookPages"); pagesLayout=new QVBoxLayout(pagesContainer); pagesLayout->setContentsMargins(0,0,0,0); pagesLayout->setSpacing(16);
         paper->setFixedHeight(760); paper->setMinimumWidth(900); pagesLayout->addWidget(paper);

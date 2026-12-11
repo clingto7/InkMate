@@ -16,6 +16,9 @@ static void verify(bool test, const char *message) {
 
 int main(int argc, char **argv) {
     QApplication app(argc, argv);
+    app.setOrganizationName("InkMate"); app.setApplicationName("InkMate brush regression");
+    QTemporaryDir settingsDir;
+    QSettings::setPath(QSettings::NativeFormat,QSettings::UserScope,settingsDir.path());
     auto blankNotebook=Notebook::create();
     verify(blankNotebook.pages.size()==1 && blankNotebook.pages[0].millimeters==QSizeF(297,210),
            "new portable notebook defaults to one A4 landscape page");
@@ -25,6 +28,13 @@ int main(int argc, char **argv) {
     auto portableCopy=Notebook::fromJson(blankNotebook.toJson());
     verify(portableCopy && portableCopy->pages.first().id==stablePageId && portableCopy->pages.first().strokes.first().samples.first().page==QPointF(.25,.75),
            "versioned notebook round trip preserves page identity and normalized ink");
+    auto legacyJson=blankNotebook.toJson();
+    auto legacyPage=legacyJson.value("pages").toArray().first().toObject();
+    legacyPage.insert("strokes",QJsonArray{QJsonObject{{"id",9},{"tool","pen"},{"samples",QJsonArray{QJsonObject{{"x",.2},{"y",.3}}}}}});
+    QJsonArray legacyPages{legacyPage}; legacyJson.insert("pages",legacyPages);
+    auto legacyNotebook=Notebook::fromJson(legacyJson);
+    verify(legacyNotebook && legacyNotebook->pages.first().strokes.first().brush.color==QColor("#243e3c"),
+           "legacy notebooks without brush fields use the compatible default appearance");
     auto unsupported=blankNotebook.toJson(); unsupported.insert("version",99);
     verify(!Notebook::fromJson(unsupported), "unsupported notebook versions are rejected");
     Desk desk;
@@ -188,12 +198,61 @@ int main(int argc, char **argv) {
     settle(6);
 
     chooseTool("钢笔");
+    auto *brushes=dynamic_cast<BrushPanel*>(desk.findChild<QWidget*>("brushPanel"));
+    auto *brushWidth=desk.findChild<QDoubleSpinBox*>("brushWidth");
+    auto *brushPressure=desk.findChild<QCheckBox*>("brushPressure");
+    auto *brushColor=desk.findChild<QPushButton*>("brushColor");
+    auto *presetName=desk.findChild<QLineEdit*>("brushPresetName");
+    auto *savePreset=desk.findChild<QPushButton*>("saveBrushPreset");
+    auto *presets=desk.findChild<QComboBox*>("brushPresets");
+    verify(brushes && brushWidth && brushPressure && brushColor && presetName && savePreset && presets,
+           "visible brush controls expose color, width, pressure, and reusable presets");
+    QTimer::singleShot(50,[&]{
+        if(auto *dialog=qobject_cast<QColorDialog*>(QApplication::activeModalWidget())) {
+            dialog->setCurrentColor(QColor("#d02070")); dialog->accept();
+        }
+    });
+    brushColor->click(); app.processEvents();
+    brushWidth->setValue(5.5); brushPressure->setChecked(false);
+    presetName->setText("Regression pen"); savePreset->click(); app.processEvents();
+    presets->setCurrentText("Regression pen"); app.processEvents();
+    verify(brushes->appearance(Tool::Pen).color==QColor("#d02070") &&
+           qFuzzyCompare(brushes->appearance(Tool::Pen).width,5.5) &&
+           !brushes->appearance(Tool::Pen).pressureSensitive,
+           "saved brush preset reapplies pen color, width, and pressure mode");
+    BrushPanel restartedBrushPanel;
+    verify(restartedBrushPanel.findChild<QComboBox*>("brushPresets")->findText("Regression pen")>=0,
+           "brush presets remain available to a newly opened application session");
+    brushes->setTool(Tool::Marker);
+    verify(brushes->appearance(Tool::Marker).color==QColor("#f6c03e") &&
+           brushes->appearance(Tool::Marker).width==12,
+           "pen and highlighter keep independent appearances");
+    brushes->setTool(Tool::Pen);
+    paper->brushAppearance=brushes->appearance(Tool::Pen);
     gesture({{.1, .5}, {.22, .55}, {.25, .5}});
-    verify(paper->strokes.size() == 7, "pen input creates visible ink");
+    verify(paper->strokes.size() == 7 && paper->strokes.last().brush.color==QColor("#d02070") &&
+           qFuzzyCompare(paper->strokes.last().brush.width,5.5) && !paper->strokes.last().brush.pressureSensitive,
+           "new pen stroke snapshots its selected immutable appearance");
+    QImage rendered(paper->size(),QImage::Format_ARGB32_Premultiplied); rendered.fill(Qt::transparent);
+    paper->render(&rendered);
+    const auto renderedPoint=paper->inkArea();
+    verify(rendered.pixelColor(qRound(renderedPoint.left()+.19*renderedPoint.width()),
+                               qRound(renderedPoint.top()+.525*renderedPoint.height()))==QColor("#d02070"),
+           "canvas rendering uses the saved per-stroke color");
     chooseTool("荧光笔");
+    QTimer::singleShot(50,[&]{
+        if(auto *dialog=qobject_cast<QColorDialog*>(QApplication::activeModalWidget())) {
+            dialog->setCurrentColor(QColor("#50b8e8")); dialog->accept();
+        }
+    });
+    brushColor->click(); app.processEvents();
+    brushWidth->setValue(16); brushPressure->setChecked(true);
+    paper->brushAppearance=brushes->appearance(Tool::Marker);
     gesture({{.4, .4}, {.6, .4}});
-    verify(paper->strokes.size() == 8 && paper->strokes.last().tool == Tool::Marker,
-           "marker input creates a marker stroke");
+    verify(paper->strokes.size() == 8 && paper->strokes.last().tool == Tool::Marker &&
+           paper->strokes.last().brush.color==QColor("#50b8e8") && paper->strokes.last().brush.width==16 &&
+           paper->strokes.last().brush.pressureSensitive,
+           "marker input snapshots its own color, width, and pressure mode");
     chooseTool("整笔擦");
     gesture({{.5, .38}, {.5, .42}});
     verify(paper->strokes.size() == 7, "stroke eraser removes ink");
@@ -305,6 +364,13 @@ int main(int argc, char **argv) {
         if(candidate->property("pageId").toString()!=paper->property("pageId").toString()) reopenedPageTwo=candidate;
     verify(reopenedPageTwo && reopenedPageTwo->strokes.size()==6,
         "UI reopen restores both saved pages and discards only after confirmation");
+    bool restoredPen=false,restoredMarker=false;
+    for(const auto &stroke:paper->strokes) {
+        if(stroke.brush.color==QColor("#d02070") && qFuzzyCompare(stroke.brush.width,5.5) && !stroke.brush.pressureSensitive) restoredPen=true;
+        if(stroke.brush.color==QColor("#50b8e8") && stroke.brush.width==16 && stroke.brush.pressureSensitive) restoredMarker=true;
+    }
+    verify(restoredPen && restoredMarker,
+           "save and reopen preserve both pen and highlighter appearance per stroke");
     chooseTool("钢笔"); drawOn(reopenedPageTwo,{{.7,.7},{.74,.72}});
     verify(reopenedPageTwo->strokes.size()==7,"writing remains available after UI reopen");
     triggerAction("撤销"); verify(reopenedPageTwo->strokes.size()==6,

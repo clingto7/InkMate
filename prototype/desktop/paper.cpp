@@ -22,7 +22,9 @@ QJsonObject Notebook::toJson() const {
                 {"x",sample.page.x()},{"y",sample.page.y()},{"timeMs",qint64(sample.time)},
                 {"pressure",sample.pressure ? QJsonValue(*sample.pressure) : QJsonValue(QJsonValue::Null)},
                 {"tiltX",sample.tilt.x()},{"tiltY",sample.tilt.y()},{"buttons",int(sample.buttons)}});
-            strokeArray.append(QJsonObject{{"id",stroke.id},{"tool",toolName(stroke.tool)},{"samples",samples}});
+            auto strokeJson=QJsonObject{{"id",stroke.id},{"tool",toolName(stroke.tool)},
+                                         {"brush",stroke.brush.toJson()},{"samples",samples}};
+            strokeArray.append(strokeJson);
         }
         pageArray.append(QJsonObject{{"id",page.id},{"widthMm",page.millimeters.width()},
             {"heightMm",page.millimeters.height()},{"paper",page.paper},{"gridSpacingMm",page.gridSpacing},
@@ -47,7 +49,7 @@ std::optional<Notebook> Notebook::fromJson(const QJsonObject &o, QString *error)
         for(const auto &sv:p.value("strokes").toArray()) {
             auto so=sv.toObject(); auto parsed=parseTool(so.value("tool").toString());
             if(!parsed || !so.value("samples").isArray()) return fail("Invalid stroke");
-            Stroke stroke{so.value("id").toInt(),*parsed,{}};
+            Stroke stroke{so.value("id").toInt(),*parsed,{},BrushAppearance::fromJson(so.value("brush").toObject(),*parsed)};
             for(const auto &pv:so.value("samples").toArray()) {
                 auto s=pv.toObject(); const qreal x=s.value("x").toDouble(), y=s.value("y").toDouble();
                 if(x<0 || x>1 || y<0 || y>1) return fail("Stroke sample outside page");
@@ -82,31 +84,67 @@ QPainterPath Paper::pathFor(const Stroke &s) const {
     if (path.elementCount()==1) path.lineTo(path.currentPosition()+QPointF(.1,0));
     return path;
 }
+QRectF Paper::visualBoundsFor(const Stroke &s) const {
+    qreal maxWidth=s.brush.width;
+    if(s.brush.pressureSensitive) for(const auto &sample:s.samples) {
+        const qreal pressure=qBound<qreal>(0,sample.pressure.value_or(.45),1);
+        maxWidth=qMax(maxWidth,s.brush.width*(.35+1.3*pressure));
+    }
+    return pathFor(s).boundingRect().adjusted(-maxWidth/2-1,-maxWidth/2-1,maxWidth/2+1,maxWidth/2+1);
+}
 void Paper::paintStroke(QPainter &p, const Stroke &s) const {
-    if (s.tool == Tool::Marker) {
-        p.setPen(QPen(QColor(246,192,62,110), 12, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-        p.drawPath(pathFor(s));
-        return;
+    const qreal opacity=s.tool==Tool::Marker?.43:1.0;
+    QColor color=s.brush.color;
+    color.setAlphaF(color.alphaF()*opacity);
+    QPainterPath outline;
+    QList<QPointF> centers; QList<qreal> radii;
+    for(const auto &sample:s.samples) {
+        centers.append(toWidget(sample.page));
+        const qreal pressure=qBound<qreal>(0,sample.pressure.value_or(.45),1);
+        radii.append(s.brush.width*(s.brush.pressureSensitive?.35+1.3*pressure:1.0)/2);
     }
-    QPointF prev = toWidget(s.samples.first().page);
-    for (const auto &point : s.samples) {
-        p.setPen(QPen(QColor("#243e3c"), 1.4 + 2.4*point.pressure.value_or(.45), Qt::SolidLine, Qt::RoundCap));
-        const auto next = toWidget(point.page);
-        if (next == prev) p.drawPoint(next);
-        else p.drawLine(prev,next);
-        prev = next;
+    if(centers.size()==1) {
+        outline.addEllipse(centers.first(),radii.first(),radii.first());
+    } else if(!s.brush.pressureSensitive) {
+        QPainterPath centerline(centers.first());
+        for(qsizetype i=1;i<centers.size();++i) centerline.lineTo(centers[i]);
+        QPainterPathStroker stroker; stroker.setWidth(s.brush.width);
+        stroker.setCapStyle(Qt::RoundCap); stroker.setJoinStyle(Qt::RoundJoin);
+        outline=stroker.createStroke(centerline);
+    } else {
+        QPolygonF boundary;
+        for(qsizetype i=0;i<centers.size();++i) {
+            QPointF tangent;
+            if(i==0) tangent=centers[1]-centers[0];
+            else if(i==centers.size()-1) tangent=centers[i]-centers[i-1];
+            else tangent=centers[i+1]-centers[i-1];
+            const qreal length=qMax<qreal>(.001,std::hypot(tangent.x(),tangent.y()));
+            const QPointF normal(-tangent.y()/length,tangent.x()/length);
+            boundary.append(centers[i]+normal*radii[i]);
+        }
+        for(qsizetype i=centers.size();i-->0;) {
+            QPointF tangent;
+            if(i==0) tangent=centers[1]-centers[0];
+            else if(i==centers.size()-1) tangent=centers[i]-centers[i-1];
+            else tangent=centers[i+1]-centers[i-1];
+            const qreal length=qMax<qreal>(.001,std::hypot(tangent.x(),tangent.y()));
+            const QPointF normal(-tangent.y()/length,tangent.x()/length);
+            boundary.append(centers[i]-normal*radii[i]);
+        }
+        outline.addPolygon(boundary); outline.closeSubpath();
+        for(qsizetype i=0;i<centers.size();++i) outline.addEllipse(centers[i],radii[i],radii[i]);
     }
+    p.fillPath(outline,color);
 }
 QRectF Paper::selectionBounds() const {
     QRectF result;
     for (const auto &s : strokes) if (selection.contains(s.id))
-        result = result.united(pathFor(s).boundingRect().adjusted(-6,-6,6,6));
+        result = result.united(visualBoundsFor(s));
     return result;
 }
 QImage Paper::strokeImage(const QList<int> &ids) const {
     QRectF bounds;
-    for (const auto &s : strokes) if (ids.contains(s.id))
-        bounds |= pathFor(s).boundingRect().adjusted(-6,-6,6,6);
+    for (const auto &s : strokes) if (ids.contains(s.id)) bounds |= visualBoundsFor(s);
     const QRect crop = bounds.toAlignedRect();
     if (crop.isEmpty()) return {};
     QImage image(crop.size(), QImage::Format_ARGB32_Premultiplied);
@@ -128,7 +166,8 @@ QJsonArray Paper::readStrokes(const QList<int> &ids) const {
                 {"pressure",p.pressure ? QJsonValue(*p.pressure) : QJsonValue(QJsonValue::Null)},
                 {"tiltX",p.tilt.x()},{"tiltY",p.tilt.y()},{"buttons",int(p.buttons)}});
         }
-        result.append(QJsonObject{{"id",s.id},{"tool",s.tool==Tool::Marker?"marker":"pen"},{"samples",samples}});
+        result.append(QJsonObject{{"id",s.id},{"tool",s.tool==Tool::Marker?"marker":"pen"},
+                                  {"brush",s.brush.toJson()},{"samples",samples}});
     }
     return result;
 }
@@ -189,7 +228,7 @@ void Paper::apply(QEvent::Type phase, QPointF pos, Sample sample, bool eraser) {
         down=true; erased=false; lastPos=pos; gestureTool=eraser ? Tool::Eraser : tool;
         if (gestureTool==Tool::Lasso) { clearSelection(); lasso.clear(); }
         if (gestureTool==Tool::Pen || gestureTool==Tool::Marker) {
-            remember(); strokes.append({nextId++,gestureTool,{}});
+            remember(); strokes.append({nextId++,gestureTool,{},brushAppearance});
         }
     }
     if (!down) return;

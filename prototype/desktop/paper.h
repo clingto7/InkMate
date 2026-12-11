@@ -2,6 +2,7 @@
 #include <QtWidgets>
 #include <functional>
 #include <optional>
+#include "brush.h"
 
 enum class Tool { Pen, Marker, Eraser, Lasso };
 
@@ -17,6 +18,7 @@ struct Stroke {
     int id;
     Tool tool;
     QList<Sample> samples;
+    BrushAppearance brush;
 };
 
 struct NotebookPage {
@@ -40,6 +42,7 @@ class Paper : public QWidget {
 public:
     explicit Paper(QWidget *parent = nullptr);
     Tool tool = Tool::Pen;
+    BrushAppearance brushAppearance;
     std::function<void()> changed;
     std::function<void()> inkChanged;
     std::function<void()> selected;
@@ -72,6 +75,7 @@ protected:
 private:
     QPointF toWidget(QPointF page) const;
     QPainterPath pathFor(const Stroke &) const;
+    QRectF visualBoundsFor(const Stroke &) const;
     void paintStroke(QPainter &, const Stroke &) const;
     void apply(QEvent::Type phase, QPointF pos, Sample sample, bool eraser);
     void clearSelection();
