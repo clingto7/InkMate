@@ -38,6 +38,9 @@ INKMATE_OCR_PYTHON=/path/to/python ./tools/test-desktop.command
 
 需要时可用 `INKMATE_BUILD_DIR` 指定独立构建目录。首次运行须准备 `rapidocr==3.10.1`、`onnxruntime==1.32.0`、`pypdfium2==5.15.2` 及 Pillow；该回归命令不会下载模型或安装依赖。设置 `INKMATE_PDF_FIXTURE=/path/to/lecture.pdf` 会额外运行给定讲义的真实渲染和 UI 导入、删除原文件、重开与续写流程；`INKMATE_PDF_NOTEBOOK_OUT=/path/to/candidate.inkmate` 会将 Mac UI 保存的同一文件复制到候选交接路径。另一台电脑可设置 `INKMATE_PDF_NOTEBOOK_IN=/path/to/candidate.inkmate`，测试通过正常菜单打开无原 PDF 的笔记，核对每页来源与笔迹位置，再验证擦除、撤销和续写。
 
+## 已安装应用讲义续写验收
+
+在已安装的墨伴应用上以 `--verify-classroom-lecture /path/to/lecture.inkmate /path/to/scratch` 启动，运行独立于 notebook smoke 的讲义续写流程。它先把输入笔记复制到 scratch，再通过正常打开、保存和 PDF 导出菜单操作副本；原文件不会被写入。书写第一笔后，scratch 中的 `classroom-verification.json` 会记录 `awaiting_network_cut`，应用等待最多 15 分钟。此时可用系统防火墙切断网络，再创建 scratch 下的 `continue` 文件让流程继续。结束后 JSON 会记录页面顺序、阅读器实际读到的 PDF 页数和尺寸、原讲义背景与输出页的顺序匹配、局部批注像素检查，以及可继续编辑的墨伴源笔记；输出 PDF 保存在 scratch 下的 `lecture-annotated.pdf`。验证模式使用 scratch 内的 INI 设置和恢复目录，并禁用原生文件对话框以便自动化；正常启动仍使用系统对话框。
 PDF UI 回归会在讲义第 3、4 页间插入两张笔记页、各写入一段推导并保存重开。设置 `INKMATE_INSERTED_NOTEBOOK_OUT=/path/to/six-page-candidate.inkmate` 会复制这份精确的六页保存文件，供后续导出与课堂验收复用。
 
 ## 已安装应用的独立笔记课堂冒烟验收
