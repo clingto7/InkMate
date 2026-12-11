@@ -65,7 +65,7 @@ def validate_classroom_evidence(root: pathlib.Path, tag: str, commit: str,
             raise ValueError(f"{target}: classroom-notebook workflowRunUrl is invalid")
         records[target] = record
 
-    dropout_path = root / "windows-x64" / "classroom-verification.json"
+    dropout_path = root / "windows-x64" / "classroom-lecture-scratch" / "classroom-verification.json"
     if not dropout_path.is_file():
         raise ValueError("windows-x64: missing classroom-verification.json")
     dropout = _read_json(dropout_path)

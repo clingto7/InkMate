@@ -215,7 +215,7 @@ jobs:
         run: |
           set -euo pipefail
           package=(release-input/inkmate-windows-x64-"${GITHUB_REF_NAME#v}"/inkmate-windows-x64-*.zip)
-          python3 packaging/release/validate.py --root release-input --tag "$GITHUB_REF_NAME" --commit "$GITHUB_SHA" --acceptance-root acceptance --windows-package "${package[0]}" --fixture tests/fixtures/classroom-lecture-six-pages.inkmate --exported-pdf acceptance/windows-x64/lecture-annotated.pdf --workflow-run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" > classroom-release-evidence.md
+          python3 packaging/release/validate.py --root release-input --tag "$GITHUB_REF_NAME" --commit "$GITHUB_SHA" --acceptance-root acceptance --windows-package "${package[0]}" --fixture tests/fixtures/classroom-lecture-six-pages.inkmate --exported-pdf acceptance/windows-x64/classroom-lecture-scratch/lecture-annotated.pdf --workflow-run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" > classroom-release-evidence.md
       - name: Prepare release assets
         shell: bash
         run: |

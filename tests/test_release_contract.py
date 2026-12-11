@@ -78,7 +78,9 @@ class ReleaseContractTests(unittest.TestCase):
                 record.update({"os": "Ubuntu 24.04", "architecture": "amd64" if target.endswith("x64") else "arm64"})
             (target_dir / "classroom-notebook-evidence.json").write_text(json.dumps(record))
             (target_dir / "offline-ocr-evidence.json").write_text("{}")
-        (evidence / "windows-x64" / "classroom-verification.json").write_text(json.dumps({
+        scratch = evidence / "windows-x64" / "classroom-lecture-scratch"
+        scratch.mkdir()
+        (scratch / "classroom-verification.json").write_text(json.dumps({
             "ok": True, "phase": "complete", "version": "1.2.3", "commit": "0123456789ab",
             "networkCutWaitReleased": True, "originalInputUnchanged": True, "exportPages": 6,
             "annotationVisibleInPdf": True, "sourceStillEditable": True,
@@ -121,7 +123,9 @@ class ReleaseContractTests(unittest.TestCase):
             "pageStrokeCountsAfterContinuation": [0, 0, 1, 1, 1, 0],
             "activeBlockedProgramPaths": ["c:/users/runner/app.exe", "c:/users/runner/python.exe"],
         }
-        (evidence / "windows-x64" / "classroom-verification.json").write_text(json.dumps(dropout))
+        scratch = evidence / "windows-x64" / "classroom-lecture-scratch"
+        scratch.mkdir()
+        (scratch / "classroom-verification.json").write_text(json.dumps(dropout))
         records = release.validate_classroom_evidence(evidence, "v1.2.3", "0123456789abcdef")
         notes = release.render_classroom_notes(records)
         self.assertIn("123456 bytes", notes)
