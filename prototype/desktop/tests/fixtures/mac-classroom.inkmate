@@ -1,0 +1,410 @@
+{
+    "format": "inkmate-notebook",
+    "id": "e1a5b649-bdd1-4667-8b0d-7f89d9fa754b",
+    "pages": [
+        {
+            "gridSpacingMm": 8,
+            "heightMm": 210,
+            "id": "ce50453c-df9e-4e2d-8d09-c83e6c670e22",
+            "paper": "blank",
+            "ruledLengthMm": 180,
+            "ruledLineWidthMm": 0.3,
+            "ruledSpacingMm": 8,
+            "strokes": [
+                {
+                    "id": 1,
+                    "samples": [
+                        {
+                            "buttons": 0,
+                            "pressure": null,
+                            "tiltX": 0,
+                            "tiltY": 0,
+                            "timeMs": 0,
+                            "x": 0.13,
+                            "y": 0.22
+                        },
+                        {
+                            "buttons": 0,
+                            "pressure": null,
+                            "tiltX": 0,
+                            "tiltY": 0,
+                            "timeMs": 12,
+                            "x": 0.145,
+                            "y": 0.25
+                        },
+                        {
+                            "buttons": 0,
+                            "pressure": null,
+                            "tiltX": 0,
+                            "tiltY": 0,
+                            "timeMs": 24,
+                            "x": 0.16,
+                            "y": 0.22
+                        }
+                    ],
+                    "tool": "pen"
+                },
+                {
+                    "id": 2,
+                    "samples": [
+                        {
+                            "buttons": 0,
+                            "pressure": null,
+                            "tiltX": 0,
+                            "tiltY": 0,
+                            "timeMs": 0,
+                            "x": 0.16,
+                            "y": 0.22
+                        },
+                        {
+                            "buttons": 0,
+                            "pressure": null,
+                            "tiltX": 0,
+                            "tiltY": 0,
+                            "timeMs": 12,
+                            "x": 0.14,
+                            "y": 0.28
+                        },
+                        {
+                            "buttons": 0,
+                            "pressure": null,
+                            "tiltX": 0,
+                            "tiltY": 0,
+                            "timeMs": 24,
+                            "x": 0.13,
+                            "y": 0.285
+                        }
+                    ],
+                    "tool": "pen"
+                },
+                {
+                    "id": 3,
+                    "samples": [
+                        {
+                            "buttons": 0,
+                            "pressure": null,
+                            "tiltX": 0,
+                            "tiltY": 0,
+                            "timeMs": 0,
+                            "x": 0.19,
+                            "y": 0.233
+                        },
+                        {
+                            "buttons": 0,
+                            "pressure": null,
+                            "tiltX": 0,
+                            "tiltY": 0,
+                            "timeMs": 12,
+                            "x": 0.225,
+                            "y": 0.233
+                        }
+                    ],
+                    "tool": "pen"
+                },
+                {
+                    "id": 4,
+                    "samples": [
+                        {
+                            "buttons": 0,
+                            "pressure": null,
+                            "tiltX": 0,
+                            "tiltY": 0,
+                            "timeMs": 0,
+                            "x": 0.19,
+                            "y": 0.249
+                        },
+                        {
+                            "buttons": 0,
+                            "pressure": null,
+                            "tiltX": 0,
+                            "tiltY": 0,
+                            "timeMs": 12,
+                            "x": 0.225,
+                            "y": 0.249
+                        }
+                    ],
+                    "tool": "pen"
+                },
+                {
+                    "id": 5,
+                    "samples": [
+                        {
+                            "buttons": 0,
+                            "pressure": null,
+                            "tiltX": 0,
+                            "tiltY": 0,
+                            "timeMs": 0,
+                            "x": 0.253,
+                            "y": 0.222
+                        },
+                        {
+                            "buttons": 0,
+                            "pressure": null,
+                            "tiltX": 0,
+                            "tiltY": 0,
+                            "timeMs": 12,
+                            "x": 0.283,
+                            "y": 0.258
+                        }
+                    ],
+                    "tool": "pen"
+                },
+                {
+                    "id": 6,
+                    "samples": [
+                        {
+                            "buttons": 0,
+                            "pressure": null,
+                            "tiltX": 0,
+                            "tiltY": 0,
+                            "timeMs": 0,
+                            "x": 0.282,
+                            "y": 0.222
+                        },
+                        {
+                            "buttons": 0,
+                            "pressure": null,
+                            "tiltX": 0,
+                            "tiltY": 0,
+                            "timeMs": 12,
+                            "x": 0.251,
+                            "y": 0.26
+                        }
+                    ],
+                    "tool": "pen"
+                }
+            ],
+            "widthMm": 297
+        },
+        {
+            "gridSpacingMm": 6.5,
+            "heightMm": 210,
+            "id": "7601fe1d-0eb5-484f-ba18-1e6c8b95f5fa",
+            "paper": "grid",
+            "ruledLengthMm": 180,
+            "ruledLineWidthMm": 0.3,
+            "ruledSpacingMm": 8,
+            "strokes": [
+                {
+                    "id": 1,
+                    "samples": [
+                        {
+                            "buttons": 1,
+                            "pressure": null,
+                            "tiltX": 0,
+                            "tiltY": 0,
+                            "timeMs": 3560,
+                            "x": 0.12992125984251968,
+                            "y": 0.22086614173228347
+                        },
+                        {
+                            "buttons": 1,
+                            "pressure": null,
+                            "tiltX": 0,
+                            "tiltY": 0,
+                            "timeMs": 3561,
+                            "x": 0.14435695538057744,
+                            "y": 0.250562429696288
+                        },
+                        {
+                            "buttons": 1,
+                            "pressure": null,
+                            "tiltX": 0,
+                            "tiltY": 0,
+                            "timeMs": 3562,
+                            "x": 0.16010498687664043,
+                            "y": 0.22086614173228347
+                        },
+                        {
+                            "buttons": 0,
+                            "pressure": null,
+                            "tiltX": 0,
+                            "tiltY": 0,
+                            "timeMs": 3563,
+                            "x": 0.16010498687664043,
+                            "y": 0.22086614173228347
+                        }
+                    ],
+                    "tool": "pen"
+                },
+                {
+                    "id": 2,
+                    "samples": [
+                        {
+                            "buttons": 1,
+                            "pressure": null,
+                            "tiltX": 0,
+                            "tiltY": 0,
+                            "timeMs": 4064,
+                            "x": 0.16010498687664043,
+                            "y": 0.22086614173228347
+                        },
+                        {
+                            "buttons": 1,
+                            "pressure": null,
+                            "tiltX": 0,
+                            "tiltY": 0,
+                            "timeMs": 4065,
+                            "x": 0.14041994750656167,
+                            "y": 0.2802587176602925
+                        },
+                        {
+                            "buttons": 1,
+                            "pressure": null,
+                            "tiltX": 0,
+                            "tiltY": 0,
+                            "timeMs": 4066,
+                            "x": 0.12992125984251968,
+                            "y": 0.2858267716535433
+                        },
+                        {
+                            "buttons": 0,
+                            "pressure": null,
+                            "tiltX": 0,
+                            "tiltY": 0,
+                            "timeMs": 4067,
+                            "x": 0.12992125984251968,
+                            "y": 0.2858267716535433
+                        }
+                    ],
+                    "tool": "pen"
+                },
+                {
+                    "id": 3,
+                    "samples": [
+                        {
+                            "buttons": 1,
+                            "pressure": null,
+                            "tiltX": 0,
+                            "tiltY": 0,
+                            "timeMs": 4568,
+                            "x": 0.19028871391076116,
+                            "y": 0.23385826771653545
+                        },
+                        {
+                            "buttons": 1,
+                            "pressure": null,
+                            "tiltX": 0,
+                            "tiltY": 0,
+                            "timeMs": 4569,
+                            "x": 0.22440944881889763,
+                            "y": 0.23385826771653545
+                        },
+                        {
+                            "buttons": 0,
+                            "pressure": null,
+                            "tiltX": 0,
+                            "tiltY": 0,
+                            "timeMs": 4570,
+                            "x": 0.22440944881889763,
+                            "y": 0.23385826771653545
+                        }
+                    ],
+                    "tool": "pen"
+                },
+                {
+                    "id": 4,
+                    "samples": [
+                        {
+                            "buttons": 1,
+                            "pressure": null,
+                            "tiltX": 0,
+                            "tiltY": 0,
+                            "timeMs": 5071,
+                            "x": 0.19028871391076116,
+                            "y": 0.2487064116985377
+                        },
+                        {
+                            "buttons": 1,
+                            "pressure": null,
+                            "tiltX": 0,
+                            "tiltY": 0,
+                            "timeMs": 5072,
+                            "x": 0.22440944881889763,
+                            "y": 0.2487064116985377
+                        },
+                        {
+                            "buttons": 0,
+                            "pressure": null,
+                            "tiltX": 0,
+                            "tiltY": 0,
+                            "timeMs": 5073,
+                            "x": 0.22440944881889763,
+                            "y": 0.2487064116985377
+                        }
+                    ],
+                    "tool": "pen"
+                },
+                {
+                    "id": 5,
+                    "samples": [
+                        {
+                            "buttons": 1,
+                            "pressure": null,
+                            "tiltX": 0,
+                            "tiltY": 0,
+                            "timeMs": 5574,
+                            "x": 0.2532808398950131,
+                            "y": 0.22272215973003376
+                        },
+                        {
+                            "buttons": 1,
+                            "pressure": null,
+                            "tiltX": 0,
+                            "tiltY": 0,
+                            "timeMs": 5575,
+                            "x": 0.28346456692913385,
+                            "y": 0.2579865016872891
+                        },
+                        {
+                            "buttons": 0,
+                            "pressure": null,
+                            "tiltX": 0,
+                            "tiltY": 0,
+                            "timeMs": 5576,
+                            "x": 0.28346456692913385,
+                            "y": 0.2579865016872891
+                        }
+                    ],
+                    "tool": "pen"
+                },
+                {
+                    "id": 6,
+                    "samples": [
+                        {
+                            "buttons": 1,
+                            "pressure": null,
+                            "tiltX": 0,
+                            "tiltY": 0,
+                            "timeMs": 6077,
+                            "x": 0.2821522309711286,
+                            "y": 0.22272215973003376
+                        },
+                        {
+                            "buttons": 1,
+                            "pressure": null,
+                            "tiltX": 0,
+                            "tiltY": 0,
+                            "timeMs": 6078,
+                            "x": 0.25065616797900264,
+                            "y": 0.2598425196850394
+                        },
+                        {
+                            "buttons": 0,
+                            "pressure": null,
+                            "tiltX": 0,
+                            "tiltY": 0,
+                            "timeMs": 6079,
+                            "x": 0.25065616797900264,
+                            "y": 0.2598425196850394
+                        }
+                    ],
+                    "tool": "pen"
+                }
+            ],
+            "widthMm": 297
+        }
+    ],
+    "title": "独立笔记",
+    "version": 1
+}

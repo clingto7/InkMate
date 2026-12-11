@@ -378,6 +378,22 @@ int main(int argc, char **argv) {
     verify(reopenedPageTwo->strokes.size()==7,"writing remains available after UI reopen");
     triggerAction("撤销"); verify(reopenedPageTwo->strokes.size()==6,
         "undo remains bound to the reopened active page");
+    const QString transferred = QStringLiteral(INKMATE_TEST_FIXTURE_DIR) + "/mac-classroom.inkmate";
+    verify(answerDialog("打开笔记…",transferred,true), "open the notebook actually saved on macOS");
+    Paper *imported = nullptr;
+    for (QWidget *widget : desk.findChildren<QWidget*>()) {
+        auto *canvas = dynamic_cast<Paper*>(widget);
+        if (canvas && canvas->property("pageId").toString() == "7601fe1d-0eb5-484f-ba18-1e6c8b95f5fa") imported = canvas;
+    }
+    verify(imported && imported->pageMillimeters == QSizeF(297,210) && imported->paperStyle == "grid"
+           && imported->gridSpacing == 6.5 && imported->strokes.size() == 6,
+           "Mac paper and editable strokes restored through the native open action");
+    const auto location = imported->strokes.first().samples.first().page;
+    verify(qAbs(location.x() - .12992125984251968) < 1e-12 && qAbs(location.y() - .22086614173228347) < 1e-12,
+           "Mac stroke coordinates preserved exactly");
+    chooseTool("钢笔");
+    drawOn(imported,{{.6,.6},{.7,.7}});
+    verify(imported->strokes.size() == 7, "continue writing on imported Mac paper");
     qInfo() << "final revision" << latest.value("revision")
             << "recognized" << latest.value("ocr").toObject().value("revision");
     return 0;
