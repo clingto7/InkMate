@@ -102,7 +102,7 @@ jobs:
           $expectedMachine = if ($arch -eq 'arm64') { 'ARM64' } else { 'AMD64' }
           if ($runtimeInfo.Trim().ToUpperInvariant() -ne $expectedMachine) { throw "Wrong embedded Python architecture: $runtimeInfo" }
           Remove-Item Env:PYTHONPATH -ErrorAction SilentlyContinue
-          $runtimeVersions = & $embedded -c 'import rapidocr, onnxruntime, cv2, pypdfium2, importlib.metadata; print(onnxruntime.__version__); print(importlib.metadata.version("pypdfium2")); import pypdfium2_raw; print(pypdfium2_raw.get_version())'
+          $runtimeVersions = & $embedded -c 'import rapidocr, onnxruntime, cv2, pypdfium2, importlib.metadata; print(onnxruntime.__version__); print(importlib.metadata.version("pypdfium2")); import pypdfium2_raw; assert pypdfium2_raw.FPDF_GetPageCount'
           if ($LASTEXITCODE -ne 0) { throw 'Embedded runtime cannot import OCR/PDF dependencies or load PDFium' }
           if ($runtimeVersions[0] -ne '1.32.0') { throw "Unexpected ONNX Runtime: $($runtimeVersions[0])" }
           if ($runtimeVersions[1] -ne '5.15.2') { throw "Unexpected pypdfium2: $($runtimeVersions[1])" }
