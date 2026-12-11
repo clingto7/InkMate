@@ -60,6 +60,26 @@ jobs:
         with:
           name: inkmate-ubuntu-arm64-${{ github.sha }}
           path: release-input/inkmate-ubuntu-arm64-${{ steps.version.outputs.value }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: inkmate-macos-arm64-offline-evidence-${{ github.sha }}
+          path: acceptance/macos-arm64
+      - uses: actions/download-artifact@v4
+        with:
+          name: inkmate-windows-x64-offline-evidence-${{ github.sha }}
+          path: acceptance/windows-x64
+      - uses: actions/download-artifact@v4
+        with:
+          name: inkmate-windows-arm64-offline-evidence-${{ github.sha }}
+          path: acceptance/windows-arm64
+      - uses: actions/download-artifact@v4
+        with:
+          name: inkmate-ubuntu-x64-offline-evidence-${{ github.sha }}
+          path: acceptance/ubuntu-x64
+      - uses: actions/download-artifact@v4
+        with:
+          name: inkmate-ubuntu-arm64-offline-evidence-${{ github.sha }}
+          path: acceptance/ubuntu-arm64
       - name: Validate five package identities
         run: python3 packaging/release/validate.py --root release-input --tag "$GITHUB_REF_NAME" --commit "$GITHUB_SHA"
       - name: Prepare release assets
@@ -76,9 +96,37 @@ jobs:
           {
             echo "## InkMate ${GITHUB_REF_NAME}"
             echo
-            echo "All five packages were built from commit ${GITHUB_SHA} and passed the tag workflow's native install and offline OCR validation jobs. Package runtime, verified operating systems, and installation instructions: [release readiness](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_SHA}/docs/packaging/release-readiness.md)."
+            echo "All five packages were built from commit ${GITHUB_SHA}. Installed-package validation used the exact artifacts attached below and passed with external networking blocked."
             echo
-            echo "The hosted validation uses simulated input. Earlier prototype-era Mac handwriting with the XPPen Deco 01 V3 is documented in [ADR-0002](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_SHA}/docs/adr/0002-desktop-input.md); it is not tag-specific hardware validation. No tag-specific physical-device record is claimed."
+            macos_os="$(jq -r '.hostOS + " / " + .hostArchitecture + ", InkMate " + .version + " commit " + .commit' acceptance/macos-arm64/offline-ocr-evidence.json)"
+            windows_x64_os="$(jq -r '.os + " / " + .architecture + ", InkMate " + .version + " commit " + .commit' acceptance/windows-x64/offline-ocr-evidence.json)"
+            windows_arm64_os="$(jq -r '.os + " / " + .architecture + ", InkMate " + .version + " commit " + .commit' acceptance/windows-arm64/offline-ocr-evidence.json)"
+            ubuntu_x64_os="$(jq -r '.os + " / " + .architecture + ", InkMate " + .version + " commit " + .commit' acceptance/ubuntu-x64/offline-ocr-evidence.json)"
+            ubuntu_arm64_os="$(jq -r '.os + " / " + .architecture + ", InkMate " + .version + " commit " + .commit' acceptance/ubuntu-arm64/offline-ocr-evidence.json)"
+            ubuntu_x64_asset="$(basename assets/inkmate-ubuntu-x64-${GITHUB_REF_NAME}.deb)"
+            ubuntu_arm64_asset="$(basename assets/inkmate-ubuntu-arm64-${GITHUB_REF_NAME}.deb)"
+            echo "### Validated systems and installation"
+            echo
+            echo "| Download | Observed validation OS / architecture | Install |"
+            echo "| --- | --- | --- |"
+            echo "| $(basename assets/inkmate-macos-arm64-${GITHUB_REF_NAME}.dmg) | ${macos_os} | Open DMG, drag InkMatePrototype.app to Applications, then open it. |"
+            echo "| $(basename assets/inkmate-windows-x64-${GITHUB_REF_NAME}.zip) | ${windows_x64_os} | Extract and run Install-InkMate.ps1 from the InkMate folder in PowerShell; launch from Start Menu. |"
+            echo "| $(basename assets/inkmate-windows-arm64-${GITHUB_REF_NAME}.zip) | ${windows_arm64_os} | Extract and run Install-InkMate.ps1 from the InkMate folder in PowerShell; launch from Start Menu. |"
+            echo "| ${ubuntu_x64_asset} | ${ubuntu_x64_os} | Run `sudo dpkg -i ./${ubuntu_x64_asset}`; launch from the app menu or with `inkmate`. |"
+            echo "| ${ubuntu_arm64_asset} | ${ubuntu_arm64_os} | Run `sudo dpkg -i ./${ubuntu_arm64_asset}`; launch from the app menu or with `inkmate`. |"
+            echo
+            echo "### Validation jobs"
+            echo
+            echo "- macOS: `validate-installed-dmg` — copied app, clean profile, outbound network denied, active-stroke local OCR."
+            echo "- Windows x64 and ARM64: `validate-installed-offline-ocr` — per-user install on native runners, app and private Python network blocked, active-stroke local OCR."
+            echo "- Ubuntu x64 and ARM64: `Offline install and installed-app OCR acceptance` — install the .deb in a network-isolated runtime container and verify active-stroke local OCR."
+            echo "- Workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo
+            echo "### Device input"
+            echo
+            echo "These tag-specific hosted checks use simulated input and do not test a physical tablet. Prototype-era observed Mac handwriting with the XPPen Deco 01 V3 is recorded in [ADR-0002](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_SHA}/docs/adr/0002-desktop-input.md); it is not tag-specific hardware validation. No tag-specific physical-device result is claimed."
+            echo
+            echo "Detailed runtime and support notes: [release readiness](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_SHA}/docs/packaging/release-readiness.md)."
             echo
             echo "### SHA-256"
             echo
@@ -103,6 +151,19 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "$GITHUB_REF_NAME" assets/* --clobber
+      - name: Require exactly five release downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected="$(printf '%s\n' assets/* | xargs -n 1 basename | sort)"
+          actual="$(gh release view "$GITHUB_REF_NAME" --json assets --jq '[.assets[].name] | sort | .[]')"
+          if [[ "$actual" != "$expected" ]]; then
+            echo "Draft asset list differs from the five validated packages." >&2
+            printf 'Expected:\n%s\nActual:\n%s\n' "$expected" "$actual" >&2
+            exit 1
+          fi
       - name: Publish validated prerelease
         env:
           GH_TOKEN: ${{ github.token }}

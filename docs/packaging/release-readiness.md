@@ -12,7 +12,7 @@ Pushing a `v*` tag runs [the desktop release workflow](../../.github/workflows/d
 | Ubuntu x64 | `inkmate-ubuntu-x64-v<TAG>.deb` | Run `sudo dpkg -i ./inkmate-ubuntu-x64-v<TAG>.deb`; launch InkMate from the app menu or with `inkmate`. |
 | Ubuntu ARM64 | `inkmate-ubuntu-arm64-v<TAG>.deb` | Run `sudo dpkg -i ./inkmate-ubuntu-arm64-v<TAG>.deb`; launch InkMate from the app menu or with `inkmate`. |
 
-The macOS DMG is an ad-hoc signed preview, not Developer ID signed or notarized. Windows installs per user without administrator access. Ubuntu packages include the OCR runtime and models; the target system supplies the declared desktop libraries. Detailed runtime and system requirements are in the [macOS](macos-arm64.md), [Windows](windows.md), and [Ubuntu](ubuntu.md) package notes.
+The macOS DMG is an ad-hoc signed preview, not Developer ID signed or notarized. Windows installs per user without administrator access. Ubuntu packages include the OCR runtime and models; the target system supplies the declared desktop libraries. Detailed runtime and system requirements are in the [macOS](macos-arm64.md), [Windows](../windows-packages.md), and [Ubuntu](ubuntu.md) package notes.
 
 ## Recorded installed-package checks
 

@@ -140,10 +140,14 @@ jobs:
           chmod 755 "$package/usr/bin/inkmate"
           dpkg-deb --build --root-owner-group "$package" "inkmate-ubuntu-${{ matrix.arch }}.deb"
 
+      - name: Save embedded metadata with the package
+        shell: bash
+        run: mkdir -p "release-input/inkmate-ubuntu-${{ matrix.arch }}-${{ env.INKMATE_BUILD_VERSION }}" && cp "inkmate-ubuntu-${{ matrix.arch }}.deb" "release-input/inkmate-ubuntu-${{ matrix.arch }}-${{ env.INKMATE_BUILD_VERSION }}/" && cp staging/build-info.txt "release-input/inkmate-ubuntu-${{ matrix.arch }}-${{ env.INKMATE_BUILD_VERSION }}/"
+
       - uses: actions/upload-artifact@v4
         with:
           name: inkmate-ubuntu-${{ matrix.arch }}-${{ github.sha }}
-          path: inkmate-ubuntu-${{ matrix.arch }}.deb
+          path: release-input/inkmate-ubuntu-${{ matrix.arch }}-${{ env.INKMATE_BUILD_VERSION }}/
           if-no-files-found: error
           retention-days: 14
 
@@ -168,8 +172,10 @@ jobs:
         shell: bash
         run: |
           set -euxo pipefail
-          docker run --rm -i --network=none \
+          mkdir -p "$PWD/ubuntu-evidence"
+          docker run --rm -i --network=none -e EXPECTED_COMMIT="$GITHUB_SHA" \
             --mount "type=bind,src=$PWD/inkmate-ubuntu-${{ matrix.arch }}.deb,dst=/tmp/inkmate.deb,readonly" \
+            --mount "type=bind,src=$PWD/ubuntu-evidence,dst=/out" \
             inkmate-ubuntu-runtime:${{ matrix.ubuntu }} bash -eu <<'OFFLINE'
               useradd --create-home learner
               install -d -o learner -g learner -m 700 /home/learner/empty-cache
@@ -178,6 +184,8 @@ jobs:
               test -x /usr/lib/inkmate/lib/inkmate/ocr-runtime/bin/python3
               test -f /usr/share/applications/inkmate.desktop
               test "$(dpkg-deb -f /tmp/inkmate.deb Version)" = "$(sed -n "s/^version=//p" /usr/lib/inkmate/build-info.txt)"
+              test "$(sed -n "s/^commit=//p" /usr/lib/inkmate/build-info.txt)" = "$EXPECTED_COMMIT"
+              test "$(sed -n "s/^channel=//p" /usr/lib/inkmate/build-info.txt)" = preview
               ldd /usr/lib/inkmate/bin/InkMatePrototype
               xcb_libraries=$(ldd /usr/lib/inkmate/plugins/platforms/libqxcb.so)
               printf "%s\n" "$xcb_libraries"
@@ -186,4 +194,12 @@ jobs:
                 xvfb-run -a sh -c 'exec /usr/bin/inkmate --verify-offline-ocr > "$HOME/evidence.json"'
               cat /home/learner/evidence.json
               jq -e '.ok and .activeStrokeObserved and (.transcription | type == "string" and length > 0)' /home/learner/evidence.json
+              jq --arg os 'Ubuntu ${{ matrix.ubuntu }}' --arg architecture '${{ matrix.arch }}' '. + {os: $os, architecture: $architecture}' /home/learner/evidence.json > /out/offline-ocr-evidence.json
           OFFLINE
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: inkmate-ubuntu-${{ matrix.arch }}-offline-evidence-${{ github.sha }}
+          path: ubuntu-evidence/offline-ocr-evidence.json
+          if-no-files-found: error
+          retention-days: 14

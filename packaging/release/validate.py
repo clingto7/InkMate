@@ -8,6 +8,9 @@ import pathlib
 TARGETS = ("macos-arm64", "windows-x64", "windows-arm64", "ubuntu-x64", "ubuntu-arm64")
 EXTENSIONS = {"macos-arm64": ".dmg", "windows-x64": ".zip", "windows-arm64": ".zip",
               "ubuntu-x64": ".deb", "ubuntu-arm64": ".deb"}
+PACKAGE_PREFIXES = {"macos-arm64": "inkmate-macos-arm64-", "windows-x64": "inkmate-windows-x64-",
+                    "windows-arm64": "inkmate-windows-arm64-", "ubuntu-x64": "inkmate-ubuntu-x64.",
+                    "ubuntu-arm64": "inkmate-ubuntu-arm64."}
 
 
 def _read_metadata(path: pathlib.Path) -> dict[str, str]:
@@ -30,7 +33,8 @@ def validate_artifacts(root: pathlib.Path, tag: str, commit: str) -> dict[str, p
         payloads = [path for path in directory.iterdir()
                     if path.is_file() and path.name != "build-info.txt"]
         metadata_files = [path for path in directory.rglob("build-info.txt") if path.is_file()]
-        if (len(payloads) != 1 or not payloads[0].name.endswith(EXTENSIONS[target])
+        if (len(payloads) != 1 or not payloads[0].name.startswith(PACKAGE_PREFIXES[target])
+                or not payloads[0].name.endswith(EXTENSIONS[target])
                 or len(metadata_files) != 1):
             raise ValueError(f"{target}: expected one {EXTENSIONS[target]} package and one build-info.txt")
         metadata = _read_metadata(metadata_files[0])
