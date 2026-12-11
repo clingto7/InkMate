@@ -411,6 +411,8 @@ static int verifyOfflineOcr(QApplication &app, Desk &desk) {
         action->trigger(); scratchStarted=true; break;
     }
     if(!scratchStarted) return finish(false,"scratch notebook action not found");
+    if(!paper->strokes.isEmpty()) return finish(false,"scratch notebook did not open blank");
+    evidence.insert("scratchNotebook",true);
     QLocalSocket subscription;
     subscription.connectToServer("inkmate-context-"+QString::number(QCoreApplication::applicationPid()),QIODevice::ReadOnly);
     if(!subscription.waitForConnected(3000)) return finish(false,"local context IPC connection failed");
@@ -420,22 +422,33 @@ static int verifyOfflineOcr(QApplication &app, Desk &desk) {
         while(subscription.canReadLine()) latest=QJsonDocument::fromJson(subscription.readLine()).object();
     };
     auto point=[&](QPointF n){const auto r=paper->inkArea();return QPointF(r.left()+n.x()*r.width(),r.top()+n.y()*r.height());};
-    const auto path=QList<QPointF>{{.24,.30},{.63,.30},{.30,.30},{.30,.47},{.56,.47},{.30,.47},{.30,.65},{.63,.65}};
-    auto release=[&]{const auto at=point(path.last());QMouseEvent up(QEvent::MouseButtonRelease,at,paper->mapToGlobal(at.toPoint()),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(paper,&up);};
-    const auto start=point(path.first());
-    QMouseEvent press(QEvent::MouseButtonPress,start,paper->mapToGlobal(start.toPoint()),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
-    QApplication::sendEvent(paper,&press);
-    QElapsedTimer inputClock; inputClock.start();
-    for(qsizetype i=1;i<path.size();++i) {
-        const auto at=point(path[i]);
-        QMouseEvent move(QEvent::MouseMove,at,paper->mapToGlobal(at.toPoint()),Qt::NoButton,Qt::LeftButton,Qt::NoModifier);
-        QApplication::sendEvent(paper,&move);
-        const auto until=inputClock.elapsed()+110;
-        while(inputClock.elapsed()<until) { read(); QThread::msleep(5); }
+    const QList<QPolygonF> sample={{{.13,.22},{.145,.25},{.16,.22}},{{.16,.22},{.14,.28},{.13,.285}},
+        {{.19,.233},{.225,.233}},{{.19,.249},{.225,.249}},{{.253,.222},{.283,.258}},{{.282,.222},{.251,.26}}};
+    auto mouse=[&](QEvent::Type type,QPointF normalized,Qt::MouseButton button,Qt::MouseButtons buttons){
+        const auto at=point(normalized);
+        QMouseEvent event(type,at,paper->mapToGlobal(at.toPoint()),button,buttons,Qt::NoModifier);
+        QApplication::sendEvent(paper,&event);
+    };
+    for(qsizetype i=0;i<sample.size()-1;++i) {
+        const auto &path=sample[i];
+        mouse(QEvent::MouseButtonPress,path.first(),Qt::LeftButton,Qt::LeftButton);
+        for(qsizetype p=1;p<path.size();++p) {
+            mouse(QEvent::MouseMove,path[p],Qt::NoButton,Qt::LeftButton);
+            read(); QThread::msleep(25);
+        }
+        mouse(QEvent::MouseButtonRelease,path.last(),Qt::LeftButton,Qt::NoButton);
     }
+    const auto &lastPath=sample.last();
+    mouse(QEvent::MouseButtonPress,lastPath.first(),Qt::LeftButton,Qt::LeftButton);
+    for(qsizetype p=1;p<lastPath.size();++p) {
+        mouse(QEvent::MouseMove,lastPath[p],Qt::NoButton,Qt::LeftButton);
+        read(); QThread::msleep(35);
+    }
+    const int finalStrokeId=paper->activeStrokeId();
+    auto release=[&]{mouse(QEvent::MouseButtonRelease,lastPath.last(),Qt::LeftButton,Qt::NoButton);};
     QString transcript;
     QElapsedTimer wait; wait.start();
-    while(wait.elapsed()<60000) {
+    while(wait.elapsed()<30000) {
         read();
         const auto ocr=latest.value("ocr").toObject();
         if(ocr.value("status").toString()=="error") {
@@ -443,10 +456,16 @@ static int verifyOfflineOcr(QApplication &app, Desk &desk) {
             return finish(false,ocr.value("error").toString());
         }
         const auto snapshot=latest;
-        const auto lines=snapshot.value("ocr").toObject().value("lines").toArray();
+        const auto lines=ocr.value("lines").toArray();
         for(const auto &row:lines) {
-            const auto candidate=row.toObject().value("text").toString().trimmed();
-            if(!candidate.isEmpty() && snapshot.value("activeStrokeId").toInt()>0) transcript=candidate;
+            const auto line=row.toObject();
+            bool containsFinalStroke=false;
+            for(const auto &id:line.value("strokeIds").toArray()) if(id.toInt()==finalStrokeId) containsFinalStroke=true;
+            const auto candidate=line.value("text").toString().trimmed();
+            if(!candidate.isEmpty() && containsFinalStroke &&
+               snapshot.value("activeStrokeId").toInt()==finalStrokeId &&
+               ocr.value("status").toString()=="current" &&
+               ocr.value("revision").toInt()==snapshot.value("revision").toInt()) transcript=candidate;
         }
         if(!transcript.isEmpty()) break;
         QThread::msleep(10);
@@ -456,6 +475,9 @@ static int verifyOfflineOcr(QApplication &app, Desk &desk) {
         return finish(false,"no nonempty OCR transcription arrived during writing");
     }
     evidence.insert("activeStrokeObserved",true);
+    evidence.insert("strokeId",finalStrokeId);
+    evidence.insert("ocrRevision",latest.value("ocr").toObject().value("revision"));
+    evidence.insert("canvasRevision",latest.value("revision"));
     release();
     return finish(true,"local OCR updated during an unfinished stroke",transcript);
 }
