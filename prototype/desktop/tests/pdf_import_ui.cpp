@@ -125,7 +125,8 @@ int main(int argc, char **argv) {
 
     QString notebookPathForTest;
     if (!notebookInput.isEmpty()) {
-        notebookPathForTest = notebookInput;
+        notebookPathForTest = notebookPath;
+        verify(QFile::copy(notebookInput, notebookPathForTest), "transfer copied to a writable destination");
         QFile input(notebookInput);
         verify(input.open(QIODevice::ReadOnly), "cross-machine notebook file can be read");
         const auto imported = Notebook::fromJson(QJsonDocument::fromJson(input.readAll()).object());
@@ -165,6 +166,7 @@ int main(int argc, char **argv) {
     QFile portableFile(notebookPathForTest);
     verify(portableFile.open(QIODevice::ReadOnly), "saved portable notebook can be read");
     auto expected = Notebook::fromJson(QJsonDocument::fromJson(portableFile.readAll()).object());
+    portableFile.close();
     verify(expected && expected->embeddedPdf == source && expected->pages.size() == 4,
            "notebook contains the exact original PDF bytes and page-source mappings");
 
