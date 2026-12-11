@@ -140,6 +140,96 @@ int main(int argc, char **argv) {
         app.processEvents();
     };
 
+    auto *brushPanelUi=dynamic_cast<BrushPanel*>(desk.findChild<QWidget*>("brushPanel"));
+    auto *widthUi=desk.findChild<QDoubleSpinBox*>("brushWidth");
+    auto *pressureUi=desk.findChild<QCheckBox*>("brushPressure");
+    auto *colorUi=desk.findChild<QPushButton*>("brushColor");
+    auto *presetNameUi=desk.findChild<QLineEdit*>("brushPresetName");
+    auto *savePresetUi=desk.findChild<QPushButton*>("saveBrushPreset");
+    auto *presetsUi=desk.findChild<QComboBox*>("brushPresets");
+    verify(brushPanelUi && widthUi && pressureUi && colorUi && presetNameUi && savePresetUi && presetsUi,
+           "normal desktop entry displays brush color, width, pressure, and preset controls");
+    auto selectColor=[&](const QColor &color){
+        QTimer::singleShot(0,[&]{
+            if(auto *dialog=qobject_cast<QColorDialog*>(QApplication::activeModalWidget())) {
+                dialog->setCurrentColor(color); dialog->accept();
+            }
+        });
+        colorUi->click(); app.processEvents();
+    };
+    selectColor(QColor("#d02070")); widthUi->setValue(5.5); pressureUi->setChecked(false);
+    presetNameUi->setText("UI regression pen"); savePresetUi->click();
+    presetsUi->setCurrentText("UI regression pen"); app.processEvents();
+    chooseTool("钢笔"); gesture({{.68,.7},{.78,.7}});
+    verify(paper->strokes.last().brush.color==QColor("#d02070") &&
+           qFuzzyCompare(paper->strokes.last().brush.width,5.5) && !paper->strokes.last().brush.pressureSensitive &&
+           !paper->strokes.last().samples.first().pressure,
+           "mouse writing snapshots the selected pressureless pen appearance");
+    chooseTool("荧光笔"); selectColor(QColor("#50b8e8"));
+    widthUi->setValue(16); pressureUi->setChecked(true); gesture({{.68,.75},{.78,.75}});
+    verify(paper->strokes.last().brush.color==QColor("#50b8e8") && paper->strokes.last().brush.width==16 &&
+           paper->strokes.last().brush.pressureSensitive,
+           "highlighter controls change only the subsequent stroke appearance");
+    BrushPanel restartedBrushPanel;
+    verify(restartedBrushPanel.findChild<QComboBox*>("brushPresets")->findText("UI regression pen")>=0,
+           "brush preset remains available in a newly opened settings session");
+    QAction *brushPaperAction=nullptr;
+    for(auto *action:desk.findChildren<QAction*>()) if(action->objectName()=="paperSettings") brushPaperAction=action;
+    bool brushPaperConfigured=false; QTimer brushPaperPoll; brushPaperPoll.setInterval(20);
+    QObject::connect(&brushPaperPoll,&QTimer::timeout,[&]{
+        auto *dialog=dynamic_cast<PaperDialog*>(desk.findChild<QWidget*>("paperSettingsDialog"));
+        if(!dialog || !dialog->isVisible()) return;
+        dialog->findChild<QComboBox*>("paperStyle")->setCurrentIndex(
+            dialog->findChild<QComboBox*>("paperStyle")->findData("grid"));
+        dialog->findChild<QDoubleSpinBox*>("gridSideMm")->setValue(6.5);
+        dialog->findChild<QPushButton*>("paperSettingsApply")->click(); brushPaperConfigured=true;
+    });
+    verify(brushPaperAction!=nullptr,"desktop notebook menu exposes per-page paper settings");
+    brushPaperPoll.start(); brushPaperAction->trigger(); brushPaperPoll.stop();
+    verify(brushPaperConfigured && paper->paperStyle=="grid" && paper->gridSpacing==6.5,
+           "per-page settings are applied before saving the brush notebook");
+    QTemporaryDir brushNotebookDir;
+    const auto brushNotebookPath=brushNotebookDir.filePath("brush-ui.inkmate");
+    auto brushFileAction=[&](const QString &action,const QString &path,bool discard){
+        bool answered=false,selected=false;
+        QElapsedTimer dialogDeadline; dialogDeadline.start();
+        QTimer poll; poll.setInterval(20);
+        QObject::connect(&poll,&QTimer::timeout,[&]{
+            QWidget *modal=QApplication::activeModalWidget();
+            if(dialogDeadline.elapsed()>5000) { if(modal && modal->isVisible()) modal->close(); poll.stop(); return; }
+            if(!modal || !modal->isVisible()) return;
+            if(discard && !answered) if(auto *box=qobject_cast<QMessageBox*>(modal)) {
+                answered=true; box->button(QMessageBox::Discard)->click(); return;
+            }
+            if(auto *file=qobject_cast<QFileDialog*>(modal)) {
+                file->setDirectory(QFileInfo(path).absolutePath());
+                for(auto *edit:file->findChildren<QLineEdit*>()) edit->setText(path);
+                file->selectFile(path);
+                const auto chosen=file->selectedFiles();
+                if(!chosen.isEmpty() && QDir::cleanPath(QFileInfo(chosen.first()).absoluteFilePath())==QDir::cleanPath(QFileInfo(path).absoluteFilePath())) {
+                    selected=true; static_cast<QDialog*>(file)->accept();
+                }
+            }
+        });
+        poll.start(); triggerAction(action); poll.stop(); return selected;
+    };
+    verify(brushFileAction("保存笔记…",brushNotebookPath,false) && QFileInfo::exists(brushNotebookPath),
+           "normal save entry writes the configured strokes to an inkmate file");
+    chooseTool("钢笔"); gesture({{.82,.8},{.86,.8}});
+    verify(brushFileAction("打开笔记…",brushNotebookPath,true),
+           "normal open entry discards the extra stroke and reopens the saved notebook");
+    bool reopenedPen=false,reopenedMarker=false;
+    for(const auto &stroke:paper->strokes) {
+        if(stroke.brush.color==QColor("#d02070") && qFuzzyCompare(stroke.brush.width,5.5) && !stroke.brush.pressureSensitive) reopenedPen=true;
+        if(stroke.brush.color==QColor("#50b8e8") && stroke.brush.width==16 && stroke.brush.pressureSensitive) reopenedMarker=true;
+    }
+    verify(paper->strokes.size()==8 && reopenedPen && reopenedMarker,
+           "desktop save and reopen restores each stroke's independent brush appearance");
+    verify(paper->paperStyle=="grid" && paper->gridSpacing==6.5,
+           "desktop save and reopen keeps paper appearance alongside brush data");
+    paper->paperStyle="blank"; paper->gridSpacing=8; paper->update();
+    paper->setStrokes(fixture); if(paper->inkChanged) paper->inkChanged(); app.processEvents();
+
     QMenu *palette = nullptr;
     palette = desk.findChild<QMenu *>("tabletToolPalette");
     verify(palette != nullptr, "one reusable tool palette exists");
@@ -266,8 +356,8 @@ int main(int argc, char **argv) {
            qFuzzyCompare(brushes->appearance(Tool::Pen).width,5.5) &&
            !brushes->appearance(Tool::Pen).pressureSensitive,
            "saved brush preset reapplies pen color, width, and pressure mode");
-    BrushPanel restartedBrushPanel;
-    verify(restartedBrushPanel.findChild<QComboBox*>("brushPresets")->findText("Regression pen")>=0,
+    BrushPanel restartedBrushPanel2;
+    verify(restartedBrushPanel2.findChild<QComboBox*>("brushPresets")->findText("Regression pen")>=0,
            "brush presets remain available to a newly opened application session");
     brushes->setTool(Tool::Marker);
     verify(brushes->appearance(Tool::Marker).color==QColor("#f6c03e") &&

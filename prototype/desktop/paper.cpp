@@ -103,6 +103,7 @@ void Paper::paintStroke(QPainter &p, const Stroke &s) const {
     QColor color=s.brush.color;
     color.setAlphaF(color.alphaF()*opacity);
     QPainterPath outline;
+    outline.setFillRule(Qt::WindingFill);
     QList<QPointF> centers; QList<qreal> radii;
     for(const auto &sample:s.samples) {
         centers.append(toWidget(sample.page));

@@ -49,18 +49,26 @@ int main(int argc,char **argv) {
     const auto centerline=QRectF(QPointF(area.left()+.2*area.width(),area.top()+.5*area.height()),
                                  QPointF(area.left()+.6*area.width(),area.top()+.5*area.height())).normalized();
     if(bounds.width()<centerline.width()+30 || paper.strokeImage({1}).width()<centerline.width()+30) return 5;
+    paper.show(); app.processEvents(); paper.tool=Tool::Eraser;
+    const QPoint eraseAt(qRound(area.left()+.4*area.width()),qRound(area.top()+.5*area.height()));
+    QTest::mousePress(&paper,Qt::LeftButton,{},eraseAt);
+    QTest::mouseRelease(&paper,Qt::LeftButton,{},eraseAt);
+    if(!paper.strokes.isEmpty()) return 6;
+    paper.undo(); if(paper.strokes.size()!=1) return 7;
+    paper.redo(); if(!paper.strokes.isEmpty()) return 8;
+    paper.setStrokes({stroke});
 
     Notebook notebook=Notebook::create();
     notebook.pages.first().strokes={stroke};
     const auto path=notebookDir.filePath("brushes.inkmate");
     QFile file(path);
-    if(!file.open(QIODevice::WriteOnly) || file.write(QJsonDocument(notebook.toJson()).toJson())<0) return 6;
+    if(!file.open(QIODevice::WriteOnly) || file.write(QJsonDocument(notebook.toJson()).toJson())<0) return 9;
     file.close();
-    if(!file.open(QIODevice::ReadOnly)) return 7;
+    if(!file.open(QIODevice::ReadOnly)) return 10;
     const auto reopened=Notebook::fromJson(QJsonDocument::fromJson(file.readAll()).object());
     if(!reopened || reopened->pages.first().strokes.first().brush.width!=32 ||
        reopened->pages.first().strokes.first().brush.color!=QColor("#e05080") ||
-       reopened->pages.first().strokes.first().brush.pressureSensitive) return 8;
+       reopened->pages.first().strokes.first().brush.pressureSensitive) return 11;
 
     auto legacy=notebook.toJson();
     auto page=legacy.value("pages").toArray().first().toObject();
@@ -68,7 +76,7 @@ int main(int argc,char **argv) {
     page.insert("strokes",QJsonArray{oldStroke}); legacy.insert("pages",QJsonArray{page});
     const auto oldNotebook=Notebook::fromJson(legacy);
     if(!oldNotebook || oldNotebook->pages.first().strokes.first().brush.width!=12 ||
-       oldNotebook->pages.first().strokes.first().brush.color!=QColor("#f6c03e")) return 9;
+       oldNotebook->pages.first().strokes.first().brush.color!=QColor("#f6c03e")) return 12;
 
     qInfo("focused brush controls, uniform alpha rendering, bounds, and portable save/reopen passed");
     return 0;
