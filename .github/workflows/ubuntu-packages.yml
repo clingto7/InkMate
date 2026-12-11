@@ -168,12 +168,12 @@ jobs:
           DOCKERFILE
           docker build --platform "linux/${{ matrix.arch == 'x64' && 'amd64' || 'arm64' }}" -f "$RUNNER_TEMP/Dockerfile.ubuntu-runtime" -t inkmate-ubuntu-runtime:${{ matrix.ubuntu }} .
 
-      - name: Offline install and installed-app OCR acceptance
+      - name: Offline install and installed-app OCR and classroom acceptance
         shell: bash
         run: |
           set -euxo pipefail
           mkdir -p "$PWD/ubuntu-evidence"
-          docker run --rm -i --network=none -e EXPECTED_COMMIT="$GITHUB_SHA" \
+          docker run --rm -i --network=none -e EXPECTED_COMMIT="$GITHUB_SHA" -e GITHUB_REF_TYPE="$GITHUB_REF_TYPE" -e GITHUB_REF_NAME="$GITHUB_REF_NAME" \
             --mount "type=bind,src=$PWD/inkmate-ubuntu-${{ matrix.arch }}.deb,dst=/tmp/inkmate.deb,readonly" \
             --mount "type=bind,src=$PWD/ubuntu-evidence,dst=/out" \
             inkmate-ubuntu-runtime:${{ matrix.ubuntu }} bash -eu <<'OFFLINE'
@@ -186,20 +186,31 @@ jobs:
               test "$(dpkg-deb -f /tmp/inkmate.deb Version)" = "$(sed -n "s/^version=//p" /usr/lib/inkmate/build-info.txt)"
               test "$(sed -n "s/^commit=//p" /usr/lib/inkmate/build-info.txt)" = "$EXPECTED_COMMIT"
               test "$(sed -n "s/^channel=//p" /usr/lib/inkmate/build-info.txt)" = preview
+              EXPECTED_VERSION=$(sed -n 's/^version=//p' /usr/lib/inkmate/build-info.txt)
+              if [ "$GITHUB_REF_TYPE" = tag ]; then test "$EXPECTED_VERSION" = "${GITHUB_REF_NAME#v}"; fi
               ldd /usr/lib/inkmate/bin/InkMatePrototype
               xcb_libraries=$(ldd /usr/lib/inkmate/plugins/platforms/libqxcb.so)
               printf "%s\n" "$xcb_libraries"
               if grep -q "not found" <<< "$xcb_libraries"; then exit 1; fi
-              runuser -u learner -- env -i HOME=/home/learner XDG_CACHE_HOME=/home/learner/empty-cache PATH=/usr/bin:/bin QT_QPA_PLATFORM=xcb \
+              runuser -u learner -- env -i HOME=/home/learner XDG_CACHE_HOME=/home/learner/empty-cache PATH=/usr/bin:/bin QT_QPA_PLATFORM=xcb INKMATE_REQUIRE_BUNDLED_OCR=1 \
                 xvfb-run -a sh -c 'exec /usr/bin/inkmate --verify-offline-ocr > "$HOME/evidence.json"'
               cat /home/learner/evidence.json
               jq -e '.ok and .activeStrokeObserved and (.transcription | type == "string" and length > 0)' /home/learner/evidence.json
               jq --arg os 'Ubuntu ${{ matrix.ubuntu }}' --arg architecture '${{ matrix.arch }}' '. + {os: $os, architecture: $architecture}' /home/learner/evidence.json > /out/offline-ocr-evidence.json
+              runuser -u learner -- env -i HOME=/home/learner XDG_CACHE_HOME=/home/learner/empty-cache PATH=/usr/bin:/bin QT_QPA_PLATFORM=xcb INKMATE_REQUIRE_BUNDLED_OCR=1 \
+                xvfb-run -a sh -c 'exec /usr/bin/inkmate --verify-classroom-notebook > "$HOME/classroom-notebook-evidence.json"'
+              cat /home/learner/classroom-notebook-evidence.json
+              jq -e --arg version "$EXPECTED_VERSION" --arg commit "${EXPECTED_COMMIT:0:12}" '.ok and .version == $version and .commit == $commit and .mode == "installed-app-independent-notebook" and .ocrRuntime == "bundled" and .pages == 2 and .paperSettingsRestored and .inkRestored and .reopened and .ocrStatus == "current" and (.ocrText | type == "string" and length > 0) and .ocrRevision == .canvasRevision' /home/learner/classroom-notebook-evidence.json
+              if [ "$GITHUB_REF_TYPE" = tag ]; then test "$(jq -r '.version' /home/learner/classroom-notebook-evidence.json)" = "${GITHUB_REF_NAME#v}"; fi
+              jq --arg os 'Ubuntu ${{ matrix.ubuntu }}' --arg architecture '${{ matrix.arch }}' '. + {os: $os, architecture: $architecture}' /home/learner/classroom-notebook-evidence.json > /out/classroom-notebook-evidence.json
           OFFLINE
 
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: inkmate-ubuntu-${{ matrix.arch }}-offline-evidence-${{ github.sha }}
-          path: ubuntu-evidence/offline-ocr-evidence.json
-          if-no-files-found: error
+          path: |
+            ubuntu-evidence/offline-ocr-evidence.json
+            ubuntu-evidence/classroom-notebook-evidence.json
+          if-no-files-found: warn
           retention-days: 14
