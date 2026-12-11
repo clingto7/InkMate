@@ -58,6 +58,13 @@ if(BUILD_TESTING)
     add_executable(InkMateBuildMetadataTest tests/buildmetadata.cpp)
     target_link_libraries(InkMateBuildMetadataTest PRIVATE InkMateBuildMetadata)
     add_test(NAME build-metadata COMMAND InkMateBuildMetadataTest)
+
+    add_executable(InkMateShortcutsRegression tests/shortcuts.cpp paper.cpp livecontext.cpp)
+    target_link_libraries(InkMateShortcutsRegression PRIVATE Qt6::Widgets Qt6::Network Qt6::Test InkMateBuildMetadata)
+    target_compile_definitions(InkMateShortcutsRegression PRIVATE OCR_PYTHON="${INKMATE_OCR_PYTHON}")
+    qt_add_resources(InkMateShortcutsRegression ocr_worker PREFIX "/inkmate" FILES ocr.py)
+    add_test(NAME desktop-shortcuts-regression COMMAND InkMateShortcutsRegression)
+    set_tests_properties(desktop-shortcuts-regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 endif()
 
 install(TARGETS InkMatePrototype
