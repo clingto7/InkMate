@@ -57,6 +57,23 @@ int main(int argc,char **argv) {
     };
     const int lightInk=countInkAt(.25), heavyInk=countInkAt(.55);
     if(lightInk+8>=heavyInk) { qWarning()<<"pressure widths"<<lightInk<<heavyInk; return 13; }
+    // A dense sampling joint must retain ink at the center, even on a retraced line.
+    pressureStroke.samples.append({{.4,.3},7,.6,{},{}});
+    paper.setStrokes({pressureStroke});
+    paper.render(&rendered);
+    for (qreal x : {.2,.3,.4,.5,.6}) {
+        if (rendered.pixelColor(qRound(area.left()+x*area.width()),
+                                qRound(area.top()+.3*area.height())).lightness()>=150) return 14;
+    }
+    Paper portrait;
+    portrait.resize(420,594);
+    portrait.pageMillimeters={210,297};
+    for (const QPoint point : {QPoint(2,2),QPoint(417,2),QPoint(417,591),QPoint(2,591)}) {
+        const auto count=portrait.strokes.size();
+        QTest::mousePress(&portrait,Qt::LeftButton,{},point);
+        QTest::mouseRelease(&portrait,Qt::LeftButton,{},point);
+        if (portrait.strokes.size()!=count+1) return 15;
+    }
     paper.setStrokes({stroke});
     paper.selection={1};
     const auto bounds=paper.selectionBounds();

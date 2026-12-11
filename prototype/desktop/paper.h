@@ -65,6 +65,7 @@ public:
     QString sourcePageCacheKey;
     QList<int> selection;
     QString inputStatus = "等待输入";
+    void apply(QEvent::Type phase, QPointF pos, Sample sample, bool eraser);
     void undo();
     void redo();
     QRectF inkArea() const;
@@ -92,7 +93,6 @@ private:
     QRectF visualBoundsFor(const Stroke &) const;
     void paintStroke(QPainter &, const Stroke &) const;
     void paintStrokeInArea(QPainter &, const Stroke &, const QRectF &, qreal widthScale) const;
-    void apply(QEvent::Type phase, QPointF pos, Sample sample, bool eraser);
     void clearSelection();
     void remember();
     void eraseBetween(QPointF start, QPointF end);

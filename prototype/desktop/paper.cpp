@@ -102,8 +102,8 @@ Paper::Paper(QWidget *parent) : QWidget(parent) {
 }
 
 QRectF Paper::inkArea() const {
-    const auto scale = qMin((width()-194)/pageMillimeters.width(), (height()-24)/pageMillimeters.height());
-    return {18, 12, pageMillimeters.width()*scale, pageMillimeters.height()*scale};
+    const QSizeF sheet = pageMillimeters.scaled(QSizeF(size()), Qt::KeepAspectRatio);
+    return {(width()-sheet.width())/2, (height()-sheet.height())/2, sheet.width(), sheet.height()};
 }
 void Paper::setDisplaySize(QSize size) {
     setMinimumSize(size);
@@ -152,26 +152,18 @@ void Paper::paintStrokeInArea(QPainter &p, const Stroke &s, const QRectF &area, 
         stroker.setCapStyle(Qt::RoundCap); stroker.setJoinStyle(Qt::RoundJoin);
         outline=stroker.createStroke(centerline);
     } else {
-        QPolygonF boundary;
-        for(qsizetype i=0;i<centers.size();++i) {
-            QPointF tangent;
-            if(i==0) tangent=centers[1]-centers[0];
-            else if(i==centers.size()-1) tangent=centers[i]-centers[i-1];
-            else tangent=centers[i+1]-centers[i-1];
-            const qreal length=qMax<qreal>(.001,std::hypot(tangent.x(),tangent.y()));
-            const QPointF normal(-tangent.y()/length,tangent.x()/length);
-            boundary.append(centers[i]+normal*radii[i]);
+        // Match the clockwise winding of the sample discs so overlaps stay filled.
+        for (qsizetype i=1; i<centers.size(); ++i) {
+            const QPointF delta = centers[i] - centers[i-1];
+            const qreal length = std::hypot(delta.x(), delta.y());
+            if (length == 0) continue;
+            const QPointF normal(-delta.y()/length, delta.x()/length);
+            const QPointF startOffset = normal * radii[i-1];
+            const QPointF endOffset = normal * radii[i];
+            outline.addPolygon(QPolygonF{centers[i-1]-startOffset, centers[i]-endOffset,
+                                         centers[i]+endOffset, centers[i-1]+startOffset});
+            outline.closeSubpath();
         }
-        for(qsizetype i=centers.size();i-->0;) {
-            QPointF tangent;
-            if(i==0) tangent=centers[1]-centers[0];
-            else if(i==centers.size()-1) tangent=centers[i]-centers[i-1];
-            else tangent=centers[i+1]-centers[i-1];
-            const qreal length=qMax<qreal>(.001,std::hypot(tangent.x(),tangent.y()));
-            const QPointF normal(-tangent.y()/length,tangent.x()/length);
-            boundary.append(centers[i]-normal*radii[i]);
-        }
-        outline.addPolygon(boundary); outline.closeSubpath();
         for(qsizetype i=0;i<centers.size();++i) outline.addEllipse(centers[i],radii[i],radii[i]);
     }
     p.fillPath(outline,color);
@@ -249,9 +241,8 @@ QJsonArray Paper::readStrokes(const QList<int> &ids) const {
 void Paper::paintEvent(QPaintEvent *) {
     QPainter p(this);
     const auto ink = inkArea();
-    const QRectF sheet(0, 0, ink.right()+176, ink.bottom()+16);
     p.fillRect(rect(), QColor("#e9ece5"));
-    p.fillRect(sheet, QColor("#fffdf8"));
+    p.fillRect(ink, QColor("#fffdf8"));
     QImage *pdfBackground = nullptr;
     if (!sourcePagePng.isEmpty() && !sourcePageCacheKey.isEmpty()) {
         auto &cache = pdfPageCache();

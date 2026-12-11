@@ -120,6 +120,33 @@ static int verifyViewNavigation(QApplication &app) {
            reopenedFirst->strokes.first().samples.first().page==beforePageOne &&
            reopenedSecond->strokes.first().samples.first().page==beforePageTwo,
            "save and reopen preserve normalized ink coordinates on their original pages");
+    auto *margin=desk.findChild<QWidget*>("notebookPages");
+    desk.findChild<QAction*>("fitPage")->trigger();
+    app.processEvents();
+    view->ensureWidgetVisible(reopenedSecond,0,0);
+    const auto paperBounds=reopenedSecond->inkArea();
+    const QPointF edge=reopenedSecond->mapToGlobal(QPointF(paperBounds.left(),paperBounds.center().y()));
+    const auto startCount=reopenedSecond->strokes.size();
+    QPointingDevice penDevice("margin pen",77,QInputDevice::DeviceType::Stylus,QPointingDevice::PointerType::Pen,
+                              QInputDevice::Capability::Position|QInputDevice::Capability::Pressure,1,1);
+    auto sendMargin=[&](QEvent::Type type, int offset) {
+        const auto global=edge+QPointF(offset,0);
+        const auto button=type==QEvent::TabletMove ? Qt::NoButton : Qt::LeftButton;
+        const auto buttons=type==QEvent::TabletRelease ? Qt::NoButton : Qt::LeftButton;
+        QTabletEvent event(type,&penDevice,margin->mapFromGlobal(global),global,.65,0,0,0,0,0,{},button,buttons);
+        QApplication::sendEvent(margin,&event);
+    };
+    sendMargin(QEvent::TabletPress,-8);
+    sendMargin(QEvent::TabletRelease,-4);
+    verify(reopenedSecond->strokes.size()==startCount,"margin-only tablet contact leaves no ink");
+    sendMargin(QEvent::TabletPress,-8);
+    sendMargin(QEvent::TabletMove,8);
+    sendMargin(QEvent::TabletRelease,32);
+    verify(reopenedSecond->strokes.size()==startCount+1 &&
+           qAbs(reopenedSecond->strokes.last().samples.first().page.x())<.001 &&
+           reopenedSecond->strokes.last().samples.last().page.x()>0 &&
+           reopenedSecond->strokes.last().samples.last().pressure==.65,
+           "tablet drag from the notebook margin starts at the page boundary and retains pressure");
     QFile::remove(roundTripPath);
     return 0;
 }

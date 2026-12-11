@@ -73,6 +73,10 @@ class Desk : public QMainWindow {
     bool spaceDown = false;
     bool panning = false;
     QPoint panPosition;
+    bool marginDrag = false;
+    bool marginTablet = false;
+    QPointF previousMarginPoint;
+    QPointer<Paper> enteredPage;
     qreal fitScale = 1.0;
     QString currentFile;
     bool loadingDocument = false;
@@ -143,6 +147,62 @@ class Desk : public QMainWindow {
             pagesView->horizontalScrollBar()->setValue(pagesView->horizontalScrollBar()->value()+drift.x());
             pagesView->verticalScrollBar()->setValue(pagesView->verticalScrollBar()->value()+drift.y());
         }
+    }
+    bool handleMarginInk(QObject *target, QEvent *event) {
+        auto *source = qobject_cast<QWidget *>(target);
+        auto *sourcePage = dynamic_cast<Paper *>(target);
+        if (!sourcePage && target != pagesContainer && target != pagesView->viewport()) return false;
+        const auto type = event->type();
+        const bool tablet = type == QEvent::TabletPress || type == QEvent::TabletMove || type == QEvent::TabletRelease;
+        if (!tablet && type != QEvent::MouseButtonPress && type != QEvent::MouseMove && type != QEvent::MouseButtonRelease) return false;
+        const auto *pointer = static_cast<QSinglePointEvent *>(event);
+        const auto *pen = tablet ? static_cast<QTabletEvent *>(event) : nullptr;
+        const bool press = type == QEvent::TabletPress || type == QEvent::MouseButtonPress;
+        const bool release = type == QEvent::TabletRelease || type == QEvent::MouseButtonRelease;
+        if ((press || release) && pointer->button() != Qt::LeftButton) return false;
+        const QPointF global = source->mapToGlobal(pointer->position());
+        if (press) {
+            if (spaceDown || (sourcePage && sourcePage->inkArea().contains(pointer->position())) ||
+                (activePaper->tool != Tool::Pen && activePaper->tool != Tool::Marker) ||
+                (pen && pen->pointerType() == QPointingDevice::PointerType::Eraser)) return false;
+            marginDrag = true;
+            marginTablet = tablet;
+            previousMarginPoint = global;
+            enteredPage.clear();
+        } else if (!marginDrag || tablet != marginTablet) {
+            return false;
+        } else {
+            Sample sample{{},pointer->timestamp(),pen ? std::optional<qreal>(pen->pressure()) : std::nullopt,
+                          pen ? QPointF(pen->xTilt(),pen->yTilt()) : QPointF(),pointer->buttons()};
+            if (!enteredPage && pagesView->viewport()->rect().contains(pagesView->viewport()->mapFromGlobal(global).toPoint())) {
+                for (int i=0; i<pagesLayout->count(); ++i) {
+                    auto *page = dynamic_cast<Paper *>(pagesLayout->itemAt(i)->widget());
+                    if (!page) continue;
+                    const QRectF area = page->inkArea();
+                    const QPointF local = page->mapFromGlobal(global);
+                    if (!area.contains(local)) continue;
+                    const QPointF previous = page->mapFromGlobal(previousMarginPoint);
+                    const QPointF delta = local - previous;
+                    qreal t = 0;
+                    if (previous.x()<area.left()) t=qMax(t,(area.left()-previous.x())/delta.x());
+                    if (previous.x()>area.right()) t=qMax(t,(area.right()-previous.x())/delta.x());
+                    if (previous.y()<area.top()) t=qMax(t,(area.top()-previous.y())/delta.y());
+                    if (previous.y()>area.bottom()) t=qMax(t,(area.bottom()-previous.y())/delta.y());
+                    const QPointF entry = previous + delta*t;
+                    activatePage(page->property("pageId").toString(), false);
+                    enteredPage = page;
+                    page->apply(QEvent::TabletPress,QPointF(qBound(area.left(),entry.x(),area.right()),qBound(area.top(),entry.y(),area.bottom())),sample,false);
+                    break;
+                }
+            }
+            if (enteredPage)
+                enteredPage->apply(release ? QEvent::TabletRelease : QEvent::TabletMove,
+                                   enteredPage->mapFromGlobal(global),sample,false);
+            previousMarginPoint = global;
+            if (release) { marginDrag=false; enteredPage.clear(); }
+        }
+        event->accept();
+        return true;
     }
     bool handleViewEvent(QObject *target,QEvent *event) {
         auto *canvas=dynamic_cast<Paper*>(target);
@@ -408,7 +468,7 @@ class Desk : public QMainWindow {
             positionNote();
         });
     }
-    void activatePage(const QString &id) {
+    void activatePage(const QString &id, bool scroll = true) {
         Paper *canvas=paper;
         for(auto *widget:pagesContainer->findChildren<QWidget*>()) if(auto *candidate=dynamic_cast<Paper*>(widget)) if(candidate->property("pageId").toString()==id) {canvas=candidate;break;}
         if(activePaper==canvas) return;
@@ -419,7 +479,7 @@ class Desk : public QMainWindow {
         note->setParent(activePaper);
         for(auto *widget:pagesContainer->findChildren<QWidget*>()) if(auto *candidate=dynamic_cast<Paper*>(widget)) candidate->tool=paper->tool;
         context->setPaper(activePaper); refresh();
-        scrollPageIntoView(activePaper);
+        if (scroll) scrollPageIntoView(activePaper);
     }
     void addNotebookPage() {
         capturePage(); NotebookPage page; page.id=freshId();
@@ -578,6 +638,7 @@ protected:
     }
 protected:
     bool eventFilter(QObject *watched,QEvent *event) override {
+        if(handleMarginInk(watched,event)) return true;
         if(handleViewEvent(watched,event)) return true;
         if((watched==pagesView || watched==pagesView->viewport()) && event->type()==QEvent::Resize) updatePageGeometry();
         if(auto *canvas=dynamic_cast<Paper*>(watched)) {
@@ -719,7 +780,7 @@ public:
         head->addWidget(layoutChoice); head->addWidget(toolStatus); column->addLayout(head);
         column->addWidget(brushes);
         auto body=new QHBoxLayout; body->setSpacing(12); column->addLayout(body,1);
-        pagesContainer->setObjectName("notebookPages"); pagesLayout=new QVBoxLayout(pagesContainer); pagesLayout->setContentsMargins(16,12,16,12); pagesLayout->setSpacing(16);
+        pagesContainer->installEventFilter(this); pagesContainer->setObjectName("notebookPages"); pagesLayout=new QVBoxLayout(pagesContainer); pagesLayout->setContentsMargins(16,12,16,12); pagesLayout->setSpacing(16);
         paper->setDisplaySize({900,760}); pagesLayout->addWidget(paper);
         pagesView->setWidget(pagesContainer); pagesView->setWidgetResizable(false); pagesView->setAlignment(Qt::AlignHCenter|Qt::AlignTop); pagesView->setObjectName("pagesScrollArea"); body->addWidget(pagesView,1);
         pagesView->installEventFilter(this); pagesView->viewport()->installEventFilter(this); pagesView->viewport()->setFocusPolicy(Qt::StrongFocus);
