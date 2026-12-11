@@ -18,11 +18,118 @@ static void verify(bool test, const char *message) {
     qInfo().noquote() << message;
 }
 
+static int verifyViewNavigation(QApplication &app) {
+    Desk desk; desk.show(); app.processEvents();
+    auto *view=desk.findChild<QScrollArea*>("pagesScrollArea");
+    Paper *first=nullptr;
+    for(auto *widget:desk.findChildren<QWidget*>()) if((first=dynamic_cast<Paper*>(widget))) break;
+    verify(view && first,"navigation verifier opens the notebook scroll view");
+    auto trigger=[&](const QString &name){for(auto *action:desk.findChildren<QAction*>())if(action->text()==name){action->trigger();app.processEvents();return;}throw std::runtime_error("navigation action missing");};
+    trigger("添加下一页");
+    Paper *second=nullptr;
+    for(auto *widget:desk.findChildren<QWidget*>()) if(auto *page=dynamic_cast<Paper*>(widget);page && page!=first) second=page;
+    verify(second,"navigation verifier opens a second page");
+    second->pageMillimeters={210,297};
+    desk.findChild<QAction*>("fitPage")->trigger(); app.processEvents();
+    verify(view->verticalScrollBar()->value()>0 && second->height()<=view->viewport()->height(),
+           "fit-page keeps portrait second page visible using its full dimensions");
+    const QRectF area=second->inkArea();
+    const QPoint local(qRound(area.left()+area.width()*.5),qRound(area.top()+area.height()*.5));
+    const QPointF normalized((local.x()-area.left())/area.width(),(local.y()-area.top())/area.height());
+    const QPoint globalBefore=second->mapToGlobal(local);
+    QWheelEvent wheel(QPointF(local),QPointF(globalBefore),{}, {0,120},Qt::NoButton,Qt::ControlModifier,Qt::ScrollUpdate,false);
+    QApplication::sendEvent(second,&wheel); app.processEvents();
+    const QRectF afterArea=second->inkArea();
+    const QPoint globalAfter=second->mapToGlobal(QPoint(qRound(afterArea.left()+normalized.x()*afterArea.width()),qRound(afterArea.top()+normalized.y()*afterArea.height())));
+    verify(wheel.isAccepted() && QLineF(globalBefore,globalAfter).length()<4 && second->strokes.isEmpty(),
+           "paper-targeted wheel zoom preserves ink anchor without a stray stroke");
+    QKeyEvent spaceDown(QEvent::KeyPress,Qt::Key_Space,Qt::NoModifier);
+    QApplication::sendEvent(second,&spaceDown);
+    const QPoint start=second->rect().center();
+    QTest::mousePress(second,Qt::LeftButton,{},start);
+    QTest::mouseMove(second,start+QPoint(24,18));
+    QTest::mouseRelease(second,Qt::LeftButton,{},start+QPoint(24,18));
+    QKeyEvent spaceUp(QEvent::KeyRelease,Qt::Key_Space,Qt::NoModifier);
+    QApplication::sendEvent(second,&spaceUp); app.processEvents();
+    const QRectF ink=second->inkArea();
+    const QPoint a(qRound(ink.left()+ink.width()*.4),qRound(ink.top()+ink.height()*.5)),b=a+QPoint(12,5);
+    QTest::mousePress(second,Qt::LeftButton,{},a); QTest::mouseMove(second,b); QTest::mouseRelease(second,Qt::LeftButton,{},b); app.processEvents();
+    verify(second->strokes.size()==1 && second->strokes.first().samples.size()>=2,
+           "first pen stroke after paper-targeted space drag is complete");
+    first->pageMillimeters={297,210};
+    second->pageMillimeters={210,297};
+    first->tool=second->tool=Tool::Pen;
+    first->brushAppearance=second->brushAppearance=BrushAppearance{};
+    first->setStrokes({Stroke{11,Tool::Pen,{{{.23,.31},1,.4,{},Qt::LeftButton}},BrushAppearance{}}});
+    second->setStrokes({Stroke{22,Tool::Pen,{{{.67,.42},2,.8,{},Qt::LeftButton}},BrushAppearance{}}});
+    desk.findChild<QAction*>("fitPage")->trigger(); app.processEvents();
+    const auto savedPageOneId=first->property("pageId").toString();
+    const auto savedPageTwoId=second->property("pageId").toString();
+    const auto beforePageOne=first->strokes.first().samples.first().page;
+    const auto beforePageTwo=second->strokes.first().samples.first().page;
+    const auto beforeSizeOne=first->pageMillimeters;
+    const auto beforeSizeTwo=second->pageMillimeters;
+    const auto anchorArea=second->inkArea();
+    const QPoint anchorLocal(qRound(anchorArea.left()+anchorArea.width()*.5),qRound(anchorArea.top()+anchorArea.height()*.5));
+    const QPoint anchorGlobal=second->mapToGlobal(anchorLocal);
+    QWheelEvent saveZoom(QPointF(anchorLocal),QPointF(anchorGlobal),{}, {0,120},Qt::NoButton,Qt::ControlModifier,Qt::ScrollUpdate,false);
+    QApplication::sendEvent(second,&saveZoom); app.processEvents();
+    QKeyEvent panSpaceDown(QEvent::KeyPress,Qt::Key_Space,Qt::NoModifier); QApplication::sendEvent(second,&panSpaceDown);
+    const QPoint panStart=second->rect().center();
+    QTest::mousePress(second,Qt::LeftButton,{},panStart); QTest::mouseMove(second,panStart+QPoint(17,11));
+    QTest::mouseRelease(second,Qt::LeftButton,{},panStart+QPoint(17,11));
+    QKeyEvent panSpaceUp(QEvent::KeyRelease,Qt::Key_Space,Qt::NoModifier); QApplication::sendEvent(second,&panSpaceUp);
+    desk.findChild<QAction*>("fitPage")->trigger(); app.processEvents();
+    const QString roundTripPath=QDir::temp().filePath("inkmate-view-roundtrip-"+QUuid::createUuid().toString(QUuid::WithoutBraces)+".inkmate");
+    auto answerFileDialog=[&](const QString &actionName,const QString &path,bool discard){
+        bool selected=false,answered=false,dialogSeen=false; QElapsedTimer deadline; deadline.start(); QTimer poll; poll.setInterval(10);
+        QObject::connect(&poll,&QTimer::timeout,[&]{
+            QWidget *modal=QApplication::activeModalWidget();
+            if(deadline.elapsed()>5000){if(modal)modal->close();poll.stop();return;}
+            if(discard && !answered) if(auto *box=qobject_cast<QMessageBox*>(modal)){answered=true;box->button(QMessageBox::Discard)->click();return;}
+            if(auto *file=qobject_cast<QFileDialog*>(modal)){
+                dialogSeen=true;file->setDirectory(QFileInfo(path).absolutePath());
+                for(auto *edit:file->findChildren<QLineEdit*>()) edit->setText(path);
+                file->selectFile(path);
+                const auto chosen=file->selectedFiles();
+                if(!chosen.isEmpty() && QDir::cleanPath(QFileInfo(chosen.first()).absoluteFilePath())==QDir::cleanPath(QFileInfo(path).absoluteFilePath())){
+                    selected=true;static_cast<QDialog*>(file)->accept();
+                }
+            }
+        });
+        poll.start();trigger(actionName);poll.stop();
+        verify(dialogSeen,"save/open menu action displayed the native file dialog");
+        return selected;
+    };
+    verify(answerFileDialog("保存笔记…",roundTripPath,false) && QFileInfo::exists(roundTripPath),
+           "navigation workflow saves zoomed and panned pages through the normal menu");
+    const auto extraInk=second->inkArea();
+    const QPoint extraStart(qRound(extraInk.left()+extraInk.width()*.8),qRound(extraInk.top()+extraInk.height()*.8));
+    QTest::mousePress(second,Qt::LeftButton,{},extraStart);
+    QTest::mouseMove(second,extraStart+QPoint(10,6));
+    QTest::mouseRelease(second,Qt::LeftButton,{},extraStart+QPoint(10,6)); app.processEvents();
+    verify(answerFileDialog("打开笔记…",roundTripPath,true),"navigation workflow reopens the saved notebook through the normal menu");
+    Paper *reopenedFirst=nullptr,*reopenedSecond=nullptr;
+    for(auto *widget:desk.findChildren<QWidget*>()) if(auto *page=dynamic_cast<Paper*>(widget)){
+        if(page->property("pageId").toString()==savedPageOneId) reopenedFirst=page;
+        if(page->property("pageId").toString()==savedPageTwoId) reopenedSecond=page;
+    }
+    verify(reopenedFirst && reopenedSecond && reopenedFirst->pageMillimeters==beforeSizeOne && reopenedSecond->pageMillimeters==beforeSizeTwo,
+           "save and reopen preserve mixed page dimensions and page identity after view changes");
+    verify(reopenedFirst->strokes.size()==1 && reopenedSecond->strokes.size()==1 &&
+           reopenedFirst->strokes.first().samples.first().page==beforePageOne &&
+           reopenedSecond->strokes.first().samples.first().page==beforePageTwo,
+           "save and reopen preserve normalized ink coordinates on their original pages");
+    QFile::remove(roundTripPath);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     QApplication app(argc, argv);
     app.setOrganizationName("InkMate"); app.setApplicationName("InkMate brush regression");
     QTemporaryDir settingsDir;
     QSettings::setPath(QSettings::NativeFormat,QSettings::UserScope,settingsDir.path());
+    if(argc>1 && QByteArray(argv[1])=="--verify-view-navigation") return verifyViewNavigation(app);
     auto blankNotebook=Notebook::create();
     verify(blankNotebook.pages.size()==1 && blankNotebook.pages[0].millimeters==QSizeF(297,210),
            "new portable notebook defaults to one A4 landscape page");
@@ -118,6 +225,8 @@ int main(int argc, char **argv) {
     }
     verify(paper != nullptr, "desktop window exposes a writing canvas");
     verify(paper->strokes.isEmpty(), "new independent notebook starts with a blank page");
+    auto *view = desk.findChild<QScrollArea *>("pagesScrollArea");
+    verify(view, "notebook pages remain in a vertical scroll view");
     // Explicit regression fixture: the OCR and lasso baseline uses a known handwritten sample.
     const QList<QPolygonF> demo = {{{.13,.22},{.145,.25},{.16,.22}},{{.16,.22},{.14,.28},{.13,.285}},
         {{.19,.233},{.225,.233}},{{.19,.249},{.225,.249}},{{.253,.222},{.283,.258}},{{.282,.222},{.251,.26}}};
@@ -463,6 +572,8 @@ int main(int argc, char **argv) {
     for(auto *widget:desk.findChildren<QWidget*>()) if(auto *candidate=dynamic_cast<Paper*>(widget))
         if(candidate!=paper) secondPage=candidate;
     verify(secondPage && secondPage->strokes.isEmpty(), "UI adds a separate blank notebook page");
+    secondPage->pageMillimeters={210,297};
+    desk.findChild<QAction*>("fitPage")->trigger(); app.processEvents();
     auto drawOn=[&](Paper *canvas, std::initializer_list<QPointF> points) {
         QPoint end; bool first=true;
         for(const auto point:points) {
