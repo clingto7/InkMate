@@ -20,6 +20,8 @@ INKMATE_OCR_PYTHON=/path/to/python ./tools/test-desktop.command
 
 需要时可用 `INKMATE_BUILD_DIR` 指定独立构建目录。首次运行须准备 `rapidocr==3.10.1`、`onnxruntime==1.32.0`、`pypdfium2==5.15.2` 及 Pillow；该回归命令不会下载模型或安装依赖。设置 `INKMATE_PDF_FIXTURE=/path/to/lecture.pdf` 会额外运行给定讲义的真实渲染和 UI 导入、删除原文件、重开与续写流程；`INKMATE_PDF_NOTEBOOK_OUT=/path/to/candidate.inkmate` 会将 Mac UI 保存的同一文件复制到候选交接路径。另一台电脑可设置 `INKMATE_PDF_NOTEBOOK_IN=/path/to/candidate.inkmate`，测试通过正常菜单打开无原 PDF 的笔记，核对每页来源与笔迹位置，再验证擦除、撤销和续写。
 
+PDF UI 回归会在讲义第 3、4 页间插入两张笔记页、各写入一段推导并保存重开。设置 `INKMATE_INSERTED_NOTEBOOK_OUT=/path/to/six-page-candidate.inkmate` 会复制这份精确的六页保存文件，供后续导出与课堂验收复用。
+
 ## 已安装应用的独立笔记课堂冒烟验收
 
 把已安装的 macOS `.app` 路径传给可选入口。它在临时 HOME、设置、缓存和恢复目录中启动该应用，使用正常窗口动作创建两页、换笔、撤销、用 `P` 快捷键、保存重开并检查纸面、笔迹和当前页 OCR。该入口要求包内 OCR Python 运行时存在，成功时 stdout 输出一行 JSON；Qt 和 OCR 诊断写到 stderr。

@@ -14,6 +14,7 @@
 #include "privatepython.h"
 
 #include <cstdio>
+#include <algorithm>
 #include <cmath>
 #include <QElapsedTimer>
 #include <QTemporaryDir>
@@ -332,7 +333,7 @@ class Desk : public QMainWindow {
         if (notebook.id == imported.id) scheduleCheckpoint();
         setWindowTitle("墨伴 · "+imported.title);
     }
-    Paper *addPageWidget(const NotebookPage &page) {
+    Paper *addPageWidget(const NotebookPage &page, int layoutIndex = -1) {
         auto *canvas=new Paper(pagesContainer); canvas->setObjectName("notebookPage");
         canvas->setProperty("pageId",page.id);
         canvas->setProperty("sourcePdfPage",page.sourcePdfPage);
@@ -342,7 +343,9 @@ class Desk : public QMainWindow {
         canvas->setStrokes(page.strokes); canvas->tool=paper->tool;
         canvas->brushAppearance=brushes->appearance(canvas->tool);
         canvas->setDisplaySize({900,760});
-        pagesLayout->addWidget(canvas); updatePageGeometry();
+        if (layoutIndex < 0) pagesLayout->addWidget(canvas);
+        else pagesLayout->insertWidget(layoutIndex,canvas);
+        updatePageGeometry();
         canvas->changed=[this,canvas,pageIdForPage=page.id]{
             for(auto &entry:notebook.pages) if(entry.id==pageIdForPage) {
                 entry.strokes=canvas->strokes; entry.millimeters=canvas->pageMillimeters;
@@ -396,6 +399,23 @@ class Desk : public QMainWindow {
         capturePage(); NotebookPage page; page.id=freshId();
         if(!notebook.pages.isEmpty()) page.millimeters=notebook.pages.last().millimeters;
         notebook.pages.append(page); scheduleCheckpoint(); auto *canvas=addPageWidget(page); pagesContainer->adjustSize(); activatePage(page.id); canvas->setFocus();
+    }
+    void insertNotebookPageAfterActive() {
+        const auto current = std::find_if(notebook.pages.cbegin(),notebook.pages.cend(),
+            [this](const NotebookPage &page){ return page.id==pageId; });
+        if (current == notebook.pages.cend() || !activePaper) return;
+        const int index = int(std::distance(notebook.pages.cbegin(),current)) + 1;
+        capturePage();
+        NotebookPage page;
+        page.id=freshId();
+        page.millimeters=activePaper->pageMillimeters;
+        page.paper="blank";
+        notebook.pages.insert(index,page);
+        scheduleCheckpoint();
+        auto *canvas=addPageWidget(page,index);
+        pagesContainer->adjustSize();
+        activatePage(page.id);
+        canvas->setFocus();
     }
     void checkpointNotebook() {
         if (!dirty || !recoveryLock) return;
@@ -604,6 +624,7 @@ public:
         QAction *newDocument=documentMenu->addAction("新建笔记");
         QAction *importPdf=documentMenu->addAction("导入 PDF 讲义…");
         QAction *newPage=documentMenu->addAction("添加下一页");
+        QAction *insertPage=documentMenu->addAction("在当前页后插入空白页");
         QAction *save=documentMenu->addAction("保存笔记…");
         QAction *open=documentMenu->addAction("打开笔记…");
         auto *viewMenu=menuBar()->addMenu("视图");
@@ -626,6 +647,7 @@ public:
         connect(newDocument,&QAction::triggered,this,[this]{newNotebook();});
         connect(importPdf,&QAction::triggered,this,[this]{importPdfNotebook();});
         connect(newPage,&QAction::triggered,this,[this]{addNotebookPage();});
+        connect(insertPage,&QAction::triggered,this,[this]{insertNotebookPageAfterActive();});
         connect(save,&QAction::triggered,this,[this]{saveNotebook();});
         connect(open,&QAction::triggered,this,[this]{openNotebook();});
         auto documentButton=new QToolButton; documentButton->setText("笔记"); documentButton->setMenu(documentMenu); documentButton->setPopupMode(QToolButton::InstantPopup); head->addWidget(documentButton);
