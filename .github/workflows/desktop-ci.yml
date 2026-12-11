@@ -60,6 +60,7 @@ jobs:
         env:
           INKMATE_BUILD_DIR: build/desktop-ci
           INKMATE_OCR_PYTHON: python
+          INKMATE_PDF_NOTEBOOK_IN: ${{ github.workspace }}/prototype/desktop/tests/fixtures/mac-lecture.inkmate
         run: bash tools/test-desktop.command
 
       - name: Stage launchable Qt application and build metadata
