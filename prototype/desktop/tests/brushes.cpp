@@ -44,6 +44,20 @@ int main(int argc,char **argv) {
     const auto straight=centerPixel(.30), joint=centerPixel(.40);
     if(qAbs(straight.red()-joint.red())>3 || qAbs(straight.green()-joint.green())>3 ||
        qAbs(straight.blue()-joint.blue())>3) return 4;
+    BrushAppearance pressureBrush; pressureBrush.color=QColor("#243e3c");
+    pressureBrush.width=20; pressureBrush.pressureSensitive=true;
+    Stroke pressureStroke{2,Tool::Pen,{},pressureBrush};
+    pressureStroke.samples={{{.2,.3},4,.1,{},{}},{{.4,.3},5,.9,{},{}},{{.6,.3},6,.9,{},{}}};
+    paper.setStrokes({pressureStroke}); rendered.fill(Qt::white); paper.render(&rendered);
+    const auto countInkAt=[&](qreal x){
+        int count=0; const int px=qRound(area.left()+x*area.width());
+        for(int y=qRound(area.top()+.2*area.height());y<qRound(area.top()+.4*area.height());++y)
+            if(rendered.pixelColor(px,y).lightness()<150) ++count;
+        return count;
+    };
+    const int lightInk=countInkAt(.25), heavyInk=countInkAt(.55);
+    if(lightInk+8>=heavyInk) { qWarning()<<"pressure widths"<<lightInk<<heavyInk; return 13; }
+    paper.setStrokes({stroke});
     paper.selection={1};
     const auto bounds=paper.selectionBounds();
     const auto centerline=QRectF(QPointF(area.left()+.2*area.width(),area.top()+.5*area.height()),
