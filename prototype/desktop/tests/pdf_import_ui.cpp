@@ -7,6 +7,7 @@
 #include <QSaveFile>
 #include <QTemporaryDir>
 #include <stdexcept>
+#include <algorithm>
 
 static QByteArray sampleLecturePdf() {
     QList<QByteArray> objects;
@@ -415,23 +416,45 @@ int main(int argc, char **argv) {
                "independent reader renders colored ink within its expected normalized mark region");
 
         const auto sourcePages = PdfDocument::render(source, &verifyError);
-        verify(sourcePages && sourcePages->size() == 4, "independent renderer can inspect source alignment");
+        int sourcePageCount = 0;
+        for (const auto &page : expected->pages) if (page.sourcePdfPage >= 0) ++sourcePageCount;
+        verify(sourcePages && sourcePages->size() == sourcePageCount, "independent renderer can inspect source alignment");
         QImage sourcePage;
         sourcePage.loadFromData(sourcePages->at(2).png, "PNG");
-        QRect greenBounds;
-        for (int y = 0; y < sourcePage.height(); ++y)
-            for (int x = 0; x < sourcePage.width(); ++x) {
-                const QColor color = sourcePage.pixelColor(x, y);
-                if (color.green() > color.red()*1.25 && color.green() > color.blue()*1.1)
-                    greenBounds |= QRect(x, y, 1, 1);
+        const auto &exportedInk = edited->pages[2].strokes;
+        int informativePixels = 0;
+        int alignedPixels = 0;
+        constexpr int sampleGrid = 48;
+        for (int gy = 0; gy < sampleGrid; ++gy)
+            for (int gx = 0; gx < sampleGrid; ++gx) {
+                const qreal nx = (gx + .5) / sampleGrid;
+                const qreal ny = (gy + .5) / sampleGrid;
+                bool nearInk = false;
+                for (const auto &stroke : exportedInk) {
+                    qreal left=1, right=0, top=1, bottom=0;
+                    for (const auto &sample : stroke.samples) {
+                        left=qMin(left,sample.page.x()); right=qMax(right,sample.page.x());
+                        top=qMin(top,sample.page.y()); bottom=qMax(bottom,sample.page.y());
+                    }
+                    if (nx >= left-.025 && nx <= right+.025 && ny >= top-.025 && ny <= bottom+.025) {
+                        nearInk = true;
+                        break;
+                    }
+                }
+                if (nearInk) continue;
+                const QColor original = sourcePage.pixelColor(qBound(0, qRound(nx*sourcePage.width()), sourcePage.width()-1),
+                                                               qBound(0, qRound(ny*sourcePage.height()), sourcePage.height()-1));
+                const int contrast = std::max({qAbs(255-original.red()), qAbs(255-original.green()), qAbs(255-original.blue())});
+                if (contrast < 35) continue;
+                ++informativePixels;
+                const QColor exportedColor = exportPage.pixelColor(qBound(0, qRound(nx*exportPage.width()), exportPage.width()-1),
+                                                                    qBound(0, qRound(ny*exportPage.height()), exportPage.height()-1));
+                if (qAbs(original.red()-exportedColor.red()) < 50 &&
+                    qAbs(original.green()-exportedColor.green()) < 50 &&
+                    qAbs(original.blue()-exportedColor.blue()) < 50) ++alignedPixels;
             }
-        verify(!greenBounds.isEmpty(), "source lecture's known green figure provides an alignment marker");
-        const QPoint sourceCenter = greenBounds.center();
-        const QPoint outputCenter(qRound(qreal(sourceCenter.x())/sourcePage.width()*exportPage.width()),
-                                  qRound(qreal(sourceCenter.y())/sourcePage.height()*exportPage.height()));
-        const QColor aligned = exportPage.pixelColor(outputCenter);
-        verify(aligned.green() > aligned.red()*1.25 && aligned.green() > aligned.blue()*1.1,
-               "exported lecture figure remains at the same normalized source position");
+        verify(informativePixels < 5 || alignedPixels >= qCeil(informativePixels*.6),
+               "exported source pixels remain aligned at the same normalized positions independent of color");
 
         const QString pdfInfoPath = QStandardPaths::findExecutable("pdfinfo");
         if (!pdfInfoPath.isEmpty()) {
@@ -440,13 +463,15 @@ int main(int argc, char **argv) {
             verify(pdfInfo.waitForStarted() && pdfInfo.waitForFinished() && pdfInfo.exitCode() == 0,
                    "optional Poppler check parses page boxes");
             const QByteArray metadata = pdfInfo.readAllStandardOutput();
-            verify(metadata.count("MediaBox:") == 5 &&
-                   metadata.contains("Page    1 MediaBox:      0.00     0.00   595.00   842.00") &&
-                   metadata.contains("Page    2 MediaBox:      0.00     0.00   842.00   595.00") &&
-                   metadata.contains("Page    3 MediaBox:      0.00     0.00   792.00   612.00") &&
-                   metadata.contains("Page    4 MediaBox:      0.00     0.00   396.00   559.00") &&
-                   metadata.contains("Page    5 MediaBox:      0.00     0.00   396.00   559.00"),
-                   "Poppler MediaBoxes preserve ordered mixed sizes and page origin");
+            verify(metadata.count("MediaBox:") == edited->pages.size(),
+                   "Poppler reports a MediaBox for every exported page");
+            if (fixture.isEmpty())
+                verify(metadata.contains("Page    1 MediaBox:      0.00     0.00   595.00   842.00") &&
+                       metadata.contains("Page    2 MediaBox:      0.00     0.00   842.00   595.00") &&
+                       metadata.contains("Page    3 MediaBox:      0.00     0.00   792.00   612.00") &&
+                       metadata.contains("Page    4 MediaBox:      0.00     0.00   396.00   559.00") &&
+                       metadata.contains("Page    5 MediaBox:      0.00     0.00   396.00   559.00"),
+                       "synthetic sample MediaBoxes preserve ordered mixed sizes and page origin");
         }
     }
     const QString notebookOutput = qEnvironmentVariable("INKMATE_PDF_NOTEBOOK_OUT");
