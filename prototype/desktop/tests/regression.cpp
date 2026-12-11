@@ -311,5 +311,53 @@ int main(int argc, char **argv) {
         "undo remains bound to the reopened active page");
     qInfo() << "final revision" << latest.value("revision")
             << "recognized" << latest.value("ocr").toObject().value("revision");
+
+    const QString pdfFixture=qEnvironmentVariable("INKMATE_PDF_FIXTURE");
+    if(!pdfFixture.isEmpty()) {
+        const QString disposableOriginal=tmp.filePath("fresh-original.pdf");
+        const QString portableNotebook=tmp.filePath("lecture.inkmate");
+        verify(QFile::copy(pdfFixture,disposableOriginal),"acceptance fixture copied to a fresh temporary original");
+        verify(answerDialog("导入 PDF 讲义…",disposableOriginal,true),"UI imports the mixed-size lecture PDF");
+        QList<Paper*> lecturePages;
+        for(auto *widget:desk.findChildren<QWidget*>()) if(auto *canvas=dynamic_cast<Paper*>(widget))
+            if(canvas->property("sourcePdfPage").toInt()>=0) lecturePages.append(canvas);
+        verify(lecturePages.size()==4,"import creates one editable notebook page per PDF page");
+        for(int i=0;i<4;++i) {
+            Paper *page=nullptr;
+            for(auto *candidate:lecturePages) if(candidate->property("sourcePdfPage").toInt()==i) page=candidate;
+            verify(page && !page->sourcePagePng.isEmpty(),"each PDF page has a real, compressed background render");
+        }
+        Paper *rotated=nullptr; Paper *cropped=nullptr;
+        for(auto *page:lecturePages) {
+            if(page->property("sourcePdfPage").toInt()==2) rotated=page;
+            if(page->property("sourcePdfPage").toInt()==3) cropped=page;
+        }
+        verify(rotated && qAbs(rotated->pageMillimeters.width()-279.4)<.02 &&
+               qAbs(rotated->pageMillimeters.height()-215.9)<.02,
+               "90-degree PDF rotation determines the displayed page orientation and size");
+        verify(cropped && qAbs(cropped->pageMillimeters.width()-139.7)<.02 &&
+               qAbs(cropped->pageMillimeters.height()-197.202)<.03,
+               "PDF crop box determines the displayed page size");
+        verify(answerDialog("保存笔记…",portableNotebook,false) && QFileInfo(portableNotebook).size()>QFileInfo(disposableOriginal).size(),
+               "saved notebook is a single file containing the complete PDF");
+        verify(QFile::remove(disposableOriginal),"temporary original PDF is removed before reopening");
+        verify(answerDialog("打开笔记…",portableNotebook,false),"saved PDF notebook reopens after its original is removed");
+        rotated=nullptr;
+        for(auto *widget:desk.findChildren<QWidget*>()) if(auto *candidate=dynamic_cast<Paper*>(widget))
+            if(candidate->property("sourcePdfPage").toInt()==2) rotated=candidate;
+        verify(rotated && !rotated->sourcePagePng.isEmpty() && rotated->strokes.isEmpty(),
+               "reopened notebook renders its embedded lecture without the original file");
+        chooseTool("钢笔");
+        drawOn(rotated,{{.31,.68},{.36,.71}});
+        verify(rotated->strokes.size()==1 && rotated->strokes.first().samples.first().page==QPointF(.31,.68),
+               "reopened PDF page accepts normalized, individually editable ink");
+        triggerAction("保存笔记…");
+        verify(answerDialog("打开笔记…",portableNotebook,false),"edited portable notebook can be reopened again");
+        rotated=nullptr;
+        for(auto *widget:desk.findChildren<QWidget*>()) if(auto *candidate=dynamic_cast<Paper*>(widget))
+            if(candidate->property("sourcePdfPage").toInt()==2) rotated=candidate;
+        verify(rotated && rotated->strokes.size()==1 && !rotated->sourcePagePng.isEmpty(),
+               "save and reopen preserve the source mapping, PDF background, and editable stroke");
+    }
     return 0;
 }

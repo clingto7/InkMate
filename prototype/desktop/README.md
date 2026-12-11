@@ -1,6 +1,8 @@
 # 墨伴桌面原型
 
-在本机用 Qt 6 构建并运行 `./run.command`。OCR 进程使用 RapidOCR 和 ONNX Runtime。可用 `uv venv --python 3.11 .venv` 和 `uv pip install --python .venv rapidocr==3.10.1 onnxruntime==1.32.0` 准备独立环境。配置 CMake 时传入 `-DINKMATE_OCR_PYTHON=/absolute/path/to/python`，或启动应用时设置同名环境变量。
+在本机用 Qt 6 构建并运行 `./run.command`。OCR 进程使用 RapidOCR 和 ONNX Runtime；PDF 导入与渲染使用随桌面私有 Python 运行时提供的 `pypdfium2==5.15.2`。可用 `uv venv --python 3.11 .venv` 和 `uv pip install --python .venv rapidocr==3.10.1 onnxruntime==1.32.0 pypdfium2==5.15.2` 准备独立环境。配置 CMake 时传入 `-DINKMATE_OCR_PYTHON=/absolute/path/to/python`，或启动应用时设置同名环境变量。
+
+从「笔记」菜单导入 PDF 后，每页按 PDFium 提供的有效裁切框和旋转方向建立笔记页。`.inkmate` v2 文件内含完整 PDF 字节、SHA-256 校验、逐页来源索引及可编辑归一化笔迹；v1 独立笔记仍可打开并在保存时升级到 v2。页面底图由工作进程压成 PNG，最长边不超过 2048 像素，画布按需解码并用 96 MiB 像素缓存。
 
 ## 回归基线
 
@@ -16,7 +18,7 @@
 INKMATE_OCR_PYTHON=/path/to/python ./tools/test-desktop.command
 ```
 
-需要时可用 `INKMATE_BUILD_DIR` 指定独立构建目录。首次运行须准备 `rapidocr==3.10.1` 和 `onnxruntime==1.32.0`；该回归命令不会下载模型或安装依赖。
+需要时可用 `INKMATE_BUILD_DIR` 指定独立构建目录。首次运行须准备 `rapidocr==3.10.1`、`onnxruntime==1.32.0`、`pypdfium2==5.15.2` 及 Pillow；该回归命令不会下载模型或安装依赖。设置 `INKMATE_PDF_FIXTURE=/path/to/lecture.pdf` 会额外运行给定讲义的真实渲染和 UI 导入、删除原文件、重开与续写流程。
 
 ## 在 macOS 切换 Deco 01 V3 驱动
 
