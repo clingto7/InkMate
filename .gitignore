@@ -1,1 +1,7 @@
 /build/
+backend/.venv/
+backend/.pytest_cache/
+backend/.data/
+__pycache__/
+*.pyc
+

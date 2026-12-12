@@ -1,0 +1,112 @@
+{
+  "schemaVersion": 1,
+  "pdfSha256": "c3e560b5af032d3d9c37935ea0a64973885a3ce458c7cb7055dedf2ac045f117",
+  "course": "EST3306 通信原理",
+  "chapter": "第7章 最佳接收",
+  "sourceFile": "EST3306 Communication-ch7-Optimal Receiver.pdf",
+  "pageCount": 61,
+  "frameworks": [
+    {
+      "name": "最大后验概率与最小差错概率准则 (MAP / Minimum Error Probability)",
+      "pageIndices": [6, 7, 8, 9, 10],
+      "rule": "比较后验概率 P(H1|y) 与 P(H0|y)，通过 Bayes 公式转化为似然比检验 λ(y) = p(y|H1)/p(y|H0) 与门限 λ0 = P(H0)/P(H1) 的比较。"
+    },
+    {
+      "name": "单次观测二元信号门限推导 (例7-1)",
+      "pageIndices": [11, 12, 13, 14, 15, 16],
+      "rule": "先写出两种假设下的高斯似然函数 p(y|H0) 与 p(y|H1)，化简指数差得到 λ(y)，再对 λ(y) ≷ P(H0)/P(H1) 两边取自然对数求 y_T。"
+    },
+    {
+      "name": "二元确知信号最佳接收与误码率性能 (例7-4)",
+      "pageIndices": [31, 32, 37, 38, 39, 44, 58],
+      "rule": "由平均能量 E = 1/2 ∫(s0^2+s1^2)dt 与相关系数 ρ = (1/E)∫s1 s0 dt 计算归一化判决统计量分布，再利用 Q(x) = 1/2 erfc(x/sqrt(2)) 表示平均差错概率 Pe。"
+    }
+  ],
+  "formulas": [
+    {
+      "id": "lrt_threshold",
+      "name": "似然比检验门限",
+      "pageIndex": 10,
+      "latex": "\\lambda(y)=\\frac{p(y|H_1)}{p(y|H_0)}\\underset{H_0}{\\overset{H_1}{\\gtrless}}\\lambda_0=\\frac{P(H_0)}{P(H_1)}",
+      "sympyHint": "Lambda_0 = P_H0 / P_H1"
+    },
+    {
+      "id": "ex7_1_threshold",
+      "name": "例7-1 最佳判决门限",
+      "pageIndex": 13,
+      "latex": "y_T=\\frac{1}{2}+\\ln\\frac{P(H_0)}{P(H_1)}",
+      "sympyHint": "Rational(1, 2) + log(P_H0 / P_H1)"
+    },
+    {
+      "id": "binary_known_ber",
+      "name": "二元确知信号最小平均差错概率",
+      "pageIndex": 39,
+      "latex": "P_e=\\frac{1}{2}\\operatorname{erfc}\\left(\\sqrt{\\frac{E(1-\\rho)}{2N_0}}\\right)",
+      "sympyHint": "Rational(1, 2) * erfc(sqrt(E * (1 - rho) / (2 * N0)))"
+    },
+    {
+      "id": "q_erfc_relation",
+      "name": "Q函数与erfc换算",
+      "pageIndex": 38,
+      "latex": "Q(x)=\\frac{1}{2}\\operatorname{erfc}\\left(\\frac{x}{\\sqrt{2}}\\right)",
+      "sympyHint": "Q(x) == Rational(1, 2) * erfc(x / sqrt(2))"
+    },
+    {
+      "id": "ex7_4_2ask_ber",
+      "name": "例7-4 2ASK 差错率",
+      "pageIndex": 44,
+      "latex": "P_e=\\frac{1}{2}\\operatorname{erfc}\\left(\\sqrt{\\frac{A^2T}{8N_0}}\\right)",
+      "sympyHint": "Rational(1, 2) * erfc(sqrt(A**2 * T / (8 * N0)))"
+    }
+  ],
+  "pitfalls": [
+    {
+      "id": "prior_ratio_inverted",
+      "symptom": "门限中对数先验比写成 ln(P(H1)/P(H0)) 或分子分母颠倒",
+      "pageIndex": 9,
+      "socraticHint": "回到第 10 页的 Bayes 展开：把 p(y|H1)P(H1) > p(y|H0)P(H0) 移项成 p(y|H1)/p(y|H0) 时，右边留下来的是谁除以谁？"
+    },
+    {
+      "id": "log_sign_flip",
+      "symptom": "指数差化简或移项时出现负号错误，导致 y_T = 1/2 - ln(...)",
+      "pageIndex": 13,
+      "socraticHint": "再核对一次 -(y-1)^2/2 - (-y^2/2) 展开后的符号，以及不等式两边取 ln 后常数项移到右边时的正负号。"
+    },
+    {
+      "id": "missing_half_in_erfc",
+      "symptom": "由 Q 函数改写为 erfc 时漏掉外层 1/2 系数，或根号内忘记多一个 2",
+      "pageIndex": 38,
+      "socraticHint": "对照第 39 页的 Q(x) 与 erfc(x) 定义：erfc 前面的系数是 2/sqrt(π)，从 Q(x) 换算成 erfc 时外层系数和自变量分别多出哪几个 2？"
+    },
+    {
+      "id": "average_energy_vs_s1",
+      "symptom": "计算 2ASK 平均能量 E 时直接取 s1 的能量 A^2*T/2，忘记与 s0=0 求平均",
+      "pageIndex": 44,
+      "socraticHint": "等概发送 s0(t)=0 和 s1(t) 时，平均信号能量 E 定义里前面有一个 1/2；把 E = A^2 T / 4 代入通用 Pe 公式再算一遍看看。"
+    }
+  ],
+  "workedExamples": [
+    {
+      "id": "example_7_1",
+      "title": "例7-1 单次观测二元单极数字波形检测",
+      "pageIndices": [11, 12, 13, 14, 15, 16],
+      "steps": [
+        "写出条件概率密度 p(y|H0) 与 p(y|H1)",
+        "化简似然比 λ(y) = exp(y - 1/2)",
+        "令 λ(y) ≷ λ0 = P(H0)/P(H1)",
+        "两边取对数得最佳门限 y_T = 1/2 + ln(P(H0)/P(H1))"
+      ]
+    },
+    {
+      "id": "example_7_4",
+      "title": "例7-4 2ASK 信号的差错率性能",
+      "pageIndices": [37, 38, 39, 44],
+      "steps": [
+        "确认 s0(t)=0, s1(t)=A cos(ω0 t + θ)",
+        "求平均能量 E = 1/2 * (0 + A^2 T / 2) = A^2 T / 4",
+        "确认相关系数 ρ = 0",
+        "代入 Pe = 1/2 erfc(sqrt(E(1-ρ)/(2N0))) 得 1/2 erfc(sqrt(A^2 T / (8N0)))"
+      ]
+    }
+  ]
+}
