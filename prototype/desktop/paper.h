@@ -4,6 +4,7 @@
 #include <optional>
 #include "brush.h"
 #include "annotation.h"
+#include "triallog.h"
 
 enum class Tool { Pen, Marker, Eraser, Lasso };
 
@@ -21,6 +22,8 @@ struct Stroke {
     QList<Sample> samples;
     BrushAppearance brush;
 };
+
+QRectF inkBounds(const Stroke &stroke);
 
 inline constexpr qreal FullPaperWidth = 0;
 
@@ -57,6 +60,7 @@ public:
     std::function<void()> changed;
     std::function<void()> inkChanged;
     std::function<void()> selected;
+    std::function<void(TrialLog::Event, QRectF)> trialEvent;
     std::function<void(QPoint)> paletteRequested;
     QList<Stroke> strokes;
     QSizeF pageMillimeters{297, 210};

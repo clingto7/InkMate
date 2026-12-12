@@ -44,6 +44,41 @@ static QByteArray mixedPdf() {
 class PdfDocumentRegression : public QObject {
     Q_OBJECT
 private slots:
+    void orderedTextExtraction() {
+        QByteArray pdf = mixedPdf();
+        const auto path = qEnvironmentVariable("INKMATE_EST3306_PDF");
+        if (!path.isEmpty()) {
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            pdf = file.readAll();
+        }
+        QJsonArray baseline;
+        for (int pass=0; pass<2; ++pass) {
+            bool finished = false;
+            QJsonArray pages;
+            QString error;
+            QObject owner;
+            PdfDocument::extractText(&owner, pdf, [&](QJsonArray result, QString failure){
+                error = failure;
+                pages = result;
+                finished = true;
+            });
+            QVERIFY(!finished);
+            QTRY_VERIFY_WITH_TIMEOUT(finished, 30000);
+            QVERIFY2(error.isEmpty(), qPrintable(error));
+            QCOMPARE(pages.size(), path.isEmpty() ? 4 : 61);
+            for (int i=0; i<pages.size(); ++i) {
+                const auto page = pages.at(i).toObject();
+                QCOMPARE(page["pageIndex"].toInt(-1), i);
+                QCOMPARE(page["text"].toString().trimmed().isEmpty(), path.isEmpty());
+            }
+            if (pass) QCOMPARE(pages, baseline);
+            baseline = pages;
+        }
+        qInfo() << "Ordered pages:" << baseline.size() << "text digest:"
+                << QCryptographicHash::hash(QJsonDocument(baseline).toJson(QJsonDocument::Compact),QCryptographicHash::Sha256).toHex();
+    }
+
     void rendersActualPdfPagesAtTheirEffectiveSizes() {
         QByteArray pdf = mixedPdf();
         const QString fixture = qEnvironmentVariable("INKMATE_PDF_FIXTURE");
