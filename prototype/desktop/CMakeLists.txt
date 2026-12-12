@@ -37,7 +37,7 @@ target_compile_definitions(InkMateBuildMetadata PRIVATE
     INKMATE_BUILD_CHANNEL="${INKMATE_BUILD_CHANNEL}"
 )
 
-set(INKMATE_DESK_SOURCES tutor.cpp triallog.cpp paper.cpp annotation.cpp brush.cpp paperdialog.cpp providerdialog.cpp livecontext.cpp privatepython.cpp pdfdocument.cpp pdfexport.cpp recovery.cpp viewtransform.cpp classroomverification.cpp)
+set(INKMATE_DESK_SOURCES tutor.cpp triallog.cpp paper.cpp annotation.cpp brush.cpp paperdialog.cpp providerdialog.cpp localbackend.cpp livecontext.cpp privatepython.cpp pdfdocument.cpp pdfexport.cpp recovery.cpp viewtransform.cpp classroomverification.cpp)
 
 # A selected derivative bundle is generated once on the authoring Mac and
 # checked in here. Target builds only consume the ready-to-use native assets.

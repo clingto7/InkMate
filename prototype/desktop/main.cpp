@@ -5,6 +5,7 @@
 #include "recovery.h"
 #include "paperdialog.h"
 #include "providerdialog.h"
+#include "localbackend.h"
 #include "tutor.h"
 #include <QFileDialog>
 #include <QCryptographicHash>
@@ -742,7 +743,7 @@ protected:
         }
         bool ok=false;
         QString url=QInputDialog::getText(this,"后端地址",
-            "受信任的 HTTPS 服务或本机 HTTP 地址，留空即可离线。\n联机求助会发送当前页图、选区和相关讨论，首次索引还会发送讲义全文。",
+            "默认 http://127.0.0.1:8787 会随应用自动启停；留空即可切换离线。\n受信任的远端地址须用 HTTPS。",
             QLineEdit::Normal,TutorScheduler::backend(),&ok).trimmed();
         if (!ok) return;
         while (url.endsWith('/')) url.chop(1);
@@ -753,6 +754,7 @@ protected:
         if (url==TutorScheduler::backend()) return;
         QSettings().setValue("tutor/backend",url);
         tutor.reset();
+        if (backendUrlChanged) backendUrlChanged(url);
         if (const auto *a=currentAnchor()) displayAnchor(*a);
         notice(url.isEmpty() ? "已切换离线模式" : "后端地址已保存，待发送内容请手动重试");
     }
@@ -948,6 +950,7 @@ protected:
         return QMainWindow::eventFilter(watched,event);
     }
 public:
+    std::function<void(const QString &)> backendUrlChanged;
     explicit Desk(TutorScheduler::Transport transport = {}) : tutor(notebook, std::move(transport)) {
         setWindowTitle("墨伴 · 桌面原型");
         resize(1020,680);
@@ -1718,5 +1721,17 @@ int main(int argc,char **argv) {
         app.processEvents();
         return 0;
     }
+    if (qEnvironmentVariable("INKMATE_BACKEND_URL").trimmed().isEmpty() &&
+        !QSettings().contains("tutor/backend")) {
+        QSettings().setValue("tutor/backend", LocalBackendManager::defaultLocalUrl());
+    }
+    LocalBackendManager localBackend;
+    localBackend.syncWithBackendUrl(TutorScheduler::backend());
+    desk.backendUrlChanged = [&localBackend](const QString &url) {
+        localBackend.syncWithBackendUrl(url);
+    };
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, &localBackend, [&localBackend] {
+        localBackend.stop();
+    });
     return app.exec();
 }
