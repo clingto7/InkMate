@@ -2,21 +2,39 @@
 
 from __future__ import annotations
 
+import uuid
+
 import httpx
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 
 from .config import Settings
 from .lecture_store import LectureStore
 from .llm_client import TutorClient, create_tutor_client, to_verification
+from .session_store import SessionStore, utc_now_iso
+from .verifier import verify_derivation_step
 from .schemas import (
+    DiscussionMessageInput,
     HealthResponse,
     LectureIndexRequest,
+    LectureRef,
     LectureStatusResponse,
+    SessionActionRequest,
+    SessionPairRequest,
+    SessionPairResponse,
+    SessionSnapshot,
     TutorDiscussRequest,
     TutorDiscussResponse,
     TutorMarginNoteRequest,
     TutorMarginNoteResponse,
 )
+
+
+def _merge_verifier_ref(refs: list[LectureRef], verifier_ref: LectureRef | None) -> list[LectureRef]:
+    if verifier_ref is None:
+        return refs
+    if any(r.pageIndex == verifier_ref.pageIndex for r in refs):
+        return refs
+    return [verifier_ref, *refs][:3]
 
 
 def _build_query_text(req: TutorMarginNoteRequest, extra_question: str = "") -> str:
@@ -39,11 +57,13 @@ def create_app(
         knowledge_dir=resolved_settings.knowledge_dir,
         data_dir=resolved_settings.data_dir,
     )
+    sessions = SessionStore(data_dir=resolved_settings.data_dir)
     client = tutor_client or create_tutor_client(resolved_settings, http_client=http_client)
 
     app = FastAPI(title="InkMate Phase 3 Backend", version="0.1.0")
     app.state.settings = resolved_settings
     app.state.lecture_store = store
+    app.state.session_store = sessions
     app.state.tutor_client = client
 
     @app.get("/health", response_model=HealthResponse)
@@ -81,6 +101,8 @@ def create_app(
         refs = store.search(req.pdfSha256, query=query, current_page=req.sourcePdfPage, top_k=3)
         card = store.get_knowledge_card(req.pdfSha256)
         output = await client.generate_margin_note(req, refs=refs, knowledge_card=card)
+        outcome = verify_derivation_step(output.tentative_text, card)
+        refs = _merge_verifier_ref(refs, outcome.ref)
         return TutorMarginNoteResponse(
             anchorId=req.anchorId,
             anchorHash=req.anchorHash,
@@ -98,6 +120,8 @@ def create_app(
         refs = store.search(req.pdfSha256, query=query, current_page=req.sourcePdfPage, top_k=3)
         card = store.get_knowledge_card(req.pdfSha256)
         output = await client.generate_discussion(req, refs=refs, knowledge_card=card)
+        outcome = verify_derivation_step(output.tentative_text, card)
+        refs = _merge_verifier_ref(refs, outcome.ref)
         return TutorDiscussResponse(
             anchorId=req.anchorId,
             anchorHash=req.anchorHash,
@@ -106,6 +130,183 @@ def create_app(
             lectureRefs=refs,
             verification=to_verification(output),
             degraded=output.degraded,
+        )
+
+    @app.post("/api/v1/sessions/pair", response_model=SessionPairResponse)
+    async def pair_session(req: SessionPairRequest) -> SessionPairResponse:
+        session_id = str(uuid.uuid4())
+        snapshot = SessionSnapshot(
+            sessionId=session_id,
+            notebookId=req.notebookId,
+            title=req.title,
+            pdfSha256=req.pdfSha256,
+            sourcePdfPage=req.sourcePdfPage,
+            cropImageBase64=req.cropImageBase64,
+            contextImageBase64=req.contextImageBase64,
+            ocrLines=req.ocrLines,
+            activeAnchor=req.activeAnchor,
+        )
+        created = sessions.create(snapshot)
+        return SessionPairResponse(
+            pairCode=created.pairCode,
+            sessionId=created.sessionId,
+            revision=created.revision,
+            expiresAt=created.expiresAt,
+        )
+
+    @app.get("/api/v1/sessions/{pair_code}", response_model=SessionSnapshot)
+    async def get_session(pair_code: str) -> SessionSnapshot:
+        snap = sessions.get(pair_code)
+        if snap is None:
+            raise HTTPException(status_code=404, detail="Pairing session not found or expired")
+        return snap
+
+    @app.put("/api/v1/sessions/{pair_code}", response_model=SessionSnapshot)
+    async def update_session(pair_code: str, req: SessionPairRequest) -> SessionSnapshot:
+        existing = sessions.get(pair_code)
+        if existing is None:
+            raise HTTPException(status_code=404, detail="Pairing session not found or expired")
+        updated = existing.model_copy(
+            update={
+                "revision": existing.revision + 1,
+                "notebookId": req.notebookId,
+                "title": req.title,
+                "pdfSha256": req.pdfSha256,
+                "sourcePdfPage": req.sourcePdfPage,
+                "cropImageBase64": req.cropImageBase64,
+                "contextImageBase64": req.contextImageBase64,
+                "ocrLines": req.ocrLines,
+                "activeAnchor": req.activeAnchor,
+            }
+        )
+        return sessions.save(updated)
+
+    @app.post("/api/v1/sessions/{pair_code}/actions", response_model=SessionSnapshot)
+    async def session_action(pair_code: str, action: SessionActionRequest) -> SessionSnapshot:
+        snap = sessions.get(pair_code)
+        if snap is None:
+            raise HTTPException(status_code=404, detail="Pairing session not found or expired")
+        if action.baseRevision is not None and action.baseRevision != snap.revision:
+            raise HTTPException(
+                status_code=409,
+                detail={"message": "stale revision", "currentRevision": snap.revision},
+            )
+
+        anchor = snap.activeAnchor
+        next_req_ver = anchor.requestVersion + 1
+
+        if action.actionType == "mark_understood":
+            updated_anchor = anchor.model_copy(update={"status": "understood"})
+            return sessions.save(
+                snap.model_copy(
+                    update={"revision": snap.revision + 1, "activeAnchor": updated_anchor}
+                )
+            )
+
+        if action.actionType == "correct_transcription":
+            corrected = (action.correctedText or "").strip()
+            if not corrected:
+                raise HTTPException(status_code=422, detail="correctedText is required")
+            margin_req = TutorMarginNoteRequest(
+                notebookId=snap.notebookId,
+                pageId=anchor.pageId,
+                anchorId=anchor.anchorId,
+                strokeIds=anchor.strokeIds,
+                anchorHash=anchor.anchorHash,
+                requestVersion=next_req_ver,
+                pdfSha256=snap.pdfSha256,
+                sourcePdfPage=snap.sourcePdfPage,
+                contextImageBase64=snap.contextImageBase64,
+                cropImageBase64=snap.cropImageBase64,
+                ocrLines=snap.ocrLines,
+                correctedText=corrected,
+                messages=anchor.messages,
+            )
+            refs = store.search(
+                snap.pdfSha256,
+                query=_build_query_text(margin_req),
+                current_page=snap.sourcePdfPage,
+                top_k=3,
+            )
+            card = store.get_knowledge_card(snap.pdfSha256)
+            output = await client.generate_margin_note(margin_req, refs=refs, knowledge_card=card)
+            outcome = verify_derivation_step(output.tentative_text, card)
+            refs = _merge_verifier_ref(refs, outcome.ref)
+            updated_anchor = anchor.model_copy(
+                update={
+                    "requestVersion": next_req_ver,
+                    "correctedText": corrected,
+                    "tentativeText": output.tentative_text,
+                    "hint": output.hint,
+                    "lectureRefs": refs,
+                    "verification": to_verification(output),
+                    "status": "open",
+                }
+            )
+            return sessions.save(
+                snap.model_copy(
+                    update={"revision": snap.revision + 1, "activeAnchor": updated_anchor}
+                )
+            )
+
+        # actionType == "ask_followup"
+        question = (action.question or "").strip()
+        if not question:
+            raise HTTPException(status_code=422, detail="question is required")
+        learner_msg = DiscussionMessageInput(
+            id=str(uuid.uuid4()),
+            role="learner",
+            text=question,
+            createdAt=utc_now_iso(),
+            source=action.source,
+        )
+        new_history = [*anchor.messages, learner_msg]
+        discuss_req = TutorDiscussRequest(
+            notebookId=snap.notebookId,
+            pageId=anchor.pageId,
+            anchorId=anchor.anchorId,
+            strokeIds=anchor.strokeIds,
+            anchorHash=anchor.anchorHash,
+            requestVersion=next_req_ver,
+            pdfSha256=snap.pdfSha256,
+            sourcePdfPage=snap.sourcePdfPage,
+            contextImageBase64=snap.contextImageBase64,
+            cropImageBase64=snap.cropImageBase64,
+            ocrLines=snap.ocrLines,
+            correctedText=anchor.correctedText,
+            messages=new_history,
+            question=question,
+        )
+        refs = store.search(
+            snap.pdfSha256,
+            query=_build_query_text(discuss_req, extra_question=question),
+            current_page=snap.sourcePdfPage,
+            top_k=3,
+        )
+        card = store.get_knowledge_card(snap.pdfSha256)
+        output = await client.generate_discussion(discuss_req, refs=refs, knowledge_card=card)
+        outcome = verify_derivation_step(output.tentative_text, card)
+        refs = _merge_verifier_ref(refs, outcome.ref)
+        tutor_msg = DiscussionMessageInput(
+            id=str(uuid.uuid4()),
+            role="tutor",
+            text=output.reply,
+            createdAt=utc_now_iso(),
+            source=action.source,
+        )
+        updated_anchor = anchor.model_copy(
+            update={
+                "requestVersion": next_req_ver,
+                "lectureRefs": refs or anchor.lectureRefs,
+                "verification": to_verification(output),
+                "messages": [*new_history, tutor_msg],
+                "status": "open",
+            }
+        )
+        return sessions.save(
+            snap.model_copy(
+                update={"revision": snap.revision + 1, "activeAnchor": updated_anchor}
+            )
         )
 
     return app

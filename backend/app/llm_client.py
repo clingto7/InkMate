@@ -11,6 +11,7 @@ import httpx
 
 from .config import Settings
 from .schemas import LectureRef, TutorDiscussRequest, TutorMarginNoteRequest, VerificationInfo
+from .verifier import VerificationOutcome, verify_derivation_step
 
 _SYSTEM_PROMPT = (
     "你是「墨伴」大学理工科手写推导学习伙伴。"
@@ -83,6 +84,7 @@ def build_openai_messages(
     refs: list[LectureRef],
     knowledge_card: dict[str, Any] | None,
     question: str | None = None,
+    verification: VerificationOutcome | None = None,
 ) -> list[dict[str, Any]]:
     """Build an OpenAI-compatible multimodal chat payload for DeepSeek or GLM."""
     effective = _effective_text(req)
@@ -93,6 +95,11 @@ def build_openai_messages(
         f"圈选笔画 ID: {req.strokeIds}",
         f"当前有效表达式（{'已由学生纠正' if req.correctedText else '本地暂定转写'}）: {effective}",
     ]
+    if verification and verification.applied:
+        context_sections.append(
+            f"SymPy 符号核验结果：passed={verification.passed}，"
+            f"pitfall={verification.pitfall_id or 'none'}，notes={verification.notes}"
+        )
     if refs:
         formatted_refs = "\n".join(f"- [{r.label}]: {r.snippet}" for r in refs)
         context_sections.append(f"检索到的讲义出处：\n{formatted_refs}")
@@ -179,6 +186,24 @@ class MockTutorClient:
         knowledge_card: dict[str, Any] | None,
     ) -> TutorModelOutput:
         effective = _effective_text(req)
+        verification = verify_derivation_step(effective, knowledge_card)
+        if verification.applied:
+            if not verification.passed and verification.hint_override:
+                hint = verification.hint_override
+            elif verification.passed:
+                hint = "当前这一步经符号核验等价成立，可顺着讲义继续写出下一步或验证边界条件。"
+            else:
+                hint = self._hint_from_context(effective, refs, knowledge_card)
+            return TutorModelOutput(
+                tentative_text=effective,
+                hint=hint,
+                reply=hint,
+                method="sympy",
+                passed=verification.passed,
+                notes=verification.notes,
+                degraded=False,
+            )
+
         hint = self._hint_from_context(effective, refs, knowledge_card)
         return TutorModelOutput(
             tentative_text=effective,
@@ -197,18 +222,22 @@ class MockTutorClient:
         knowledge_card: dict[str, Any] | None,
     ) -> TutorModelOutput:
         effective = _effective_text(req)
+        verification = verify_derivation_step(effective, knowledge_card)
         ref_tag = f"（参考{refs[0].label}）" if refs else ""
-        reply = (
-            f"针对你对「{effective}」的追问“{req.question}”{ref_tag}："
-            "把准则或似然比原始不等式写回上一行，再两边同时化简或移项核对每一步条件。"
-        )
+        if verification.applied and not verification.passed and verification.hint_override:
+            reply = f"{verification.hint_override}（针对追问「{req.question}」{ref_tag}）"
+        else:
+            reply = (
+                f"针对你对「{effective}」的追问“{req.question}”{ref_tag}："
+                "把准则或似然比原始不等式写回上一行，再两边同时化简或移项核对每一步条件。"
+            )
         return TutorModelOutput(
             tentative_text=effective,
             hint=reply,
             reply=reply,
-            method="mock",
-            passed=True,
-            notes="mock-deterministic",
+            method=verification.method if verification.applied else "mock",
+            passed=verification.passed if verification.applied else True,
+            notes=verification.notes if verification.applied else "mock-deterministic",
             degraded=False,
         )
 
@@ -232,18 +261,25 @@ class OpenAICompatibleTutorClient:
         question: str | None = None,
     ) -> TutorModelOutput:
         effective = _effective_text(req)
+        pre_verification = verify_derivation_step(effective, knowledge_card)
         if not self._settings.api_key or not self._settings.base_url:
             return TutorModelOutput(
                 tentative_text=effective,
                 hint="后端未配置有效模型密钥，已保留本地暂定转写，请补充配置或稍后重试。",
                 reply="后端未配置有效模型密钥，暂无法在线追问。",
-                method="vlm-only",
-                passed=False,
+                method=pre_verification.method if pre_verification.applied else "vlm-only",
+                passed=pre_verification.passed if pre_verification.applied else False,
                 notes="missing-api-key",
                 degraded=True,
             )
 
-        messages = build_openai_messages(req, refs, knowledge_card, question=question)
+        messages = build_openai_messages(
+            req,
+            refs,
+            knowledge_card,
+            question=question,
+            verification=pre_verification,
+        )
         payload = {
             "model": self._settings.model,
             "messages": messages,
@@ -273,12 +309,14 @@ class OpenAICompatibleTutorClient:
                 f"暂未能连接外部模型（{type(exc).__name__}）；"
                 f"可先对照{refs[0].label if refs else '当前讲义'}检查这一步的条件与符号。"
             )
+            if pre_verification.applied and not pre_verification.passed and pre_verification.hint_override:
+                fallback = pre_verification.hint_override
             return TutorModelOutput(
                 tentative_text=effective,
                 hint=fallback,
                 reply=fallback,
-                method="vlm-only",
-                passed=False,
+                method=pre_verification.method if pre_verification.applied else "vlm-only",
+                passed=pre_verification.passed if pre_verification.applied else False,
                 notes=f"upstream-error:{type(exc).__name__}",
                 degraded=True,
             )
@@ -286,6 +324,21 @@ class OpenAICompatibleTutorClient:
         tentative, hint, reply, notes, degraded = _parse_model_json(str(raw_text), effective)
         if req.correctedText and req.correctedText.strip():
             tentative = req.correctedText.strip()
+        final_verification = (
+            pre_verification
+            if pre_verification.applied
+            else verify_derivation_step(tentative, knowledge_card)
+        )
+        if final_verification.applied:
+            return TutorModelOutput(
+                tentative_text=tentative,
+                hint=hint,
+                reply=reply,
+                method="sympy",
+                passed=final_verification.passed,
+                notes=final_verification.notes,
+                degraded=degraded,
+            )
         return TutorModelOutput(
             tentative_text=tentative,
             hint=hint,

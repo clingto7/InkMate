@@ -2,6 +2,10 @@
 backend/.venv/
 backend/.pytest_cache/
 backend/.data/
+mobile/android/.gradle/
+mobile/android/build/
+mobile/android/app/build/
+mobile/android/local.properties
 __pycache__/
 *.pyc
 

@@ -94,3 +94,60 @@ class TutorDiscussResponse(BaseModel):
     lectureRefs: list[LectureRef] = Field(default_factory=list)
     verification: VerificationInfo = Field(default_factory=VerificationInfo)
     degraded: bool = False
+
+
+class ActiveAnchorSnapshot(BaseModel):
+    anchorId: str
+    pageId: str
+    strokeIds: list[int] = Field(min_length=1)
+    anchorHash: str
+    requestVersion: int = Field(default=1, ge=1)
+    status: Literal["open", "understood"] = "open"
+    stale: bool = False
+    tentativeText: str = ""
+    correctedText: str | None = None
+    hint: str = ""
+    lectureRefs: list[LectureRef] = Field(default_factory=list)
+    verification: VerificationInfo = Field(default_factory=VerificationInfo)
+    messages: list[DiscussionMessageInput] = Field(default_factory=list)
+
+
+class SessionPairRequest(BaseModel):
+    notebookId: str
+    title: str = "独立笔记"
+    pdfSha256: str | None = None
+    sourcePdfPage: int | None = Field(default=None, ge=0)
+    cropImageBase64: str = ""
+    contextImageBase64: str = ""
+    ocrLines: list[OcrLineInput] = Field(default_factory=list)
+    activeAnchor: ActiveAnchorSnapshot
+
+
+class SessionSnapshot(BaseModel):
+    pairCode: str = ""
+    sessionId: str
+    revision: int = Field(default=1, ge=1)
+    expiresAt: str = ""
+    notebookId: str
+    title: str = "独立笔记"
+    pdfSha256: str | None = None
+    sourcePdfPage: int | None = Field(default=None, ge=0)
+    cropImageBase64: str = ""
+    contextImageBase64: str = ""
+    ocrLines: list[OcrLineInput] = Field(default_factory=list)
+    activeAnchor: ActiveAnchorSnapshot
+
+
+class SessionPairResponse(BaseModel):
+    pairCode: str
+    sessionId: str
+    revision: int
+    expiresAt: str
+
+
+class SessionActionRequest(BaseModel):
+    actionType: Literal["correct_transcription", "ask_followup", "mark_understood"]
+    baseRevision: int | None = Field(default=None, ge=1)
+    source: Literal["desktop", "android"] = "android"
+    correctedText: str | None = None
+    question: str | None = None
