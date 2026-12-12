@@ -47,11 +47,23 @@ def main():
             request = json.loads(line.decode("utf-8"))
             if request.get("op") == "close":
                 break
-            if request.get("op") != "render":
+            if request.get("op") not in ("render", "text"):
                 raise ValueError("Unknown PDF worker operation")
             index = request.get("page")
             if not isinstance(index, int) or index < 0 or index >= len(document):
                 raise ValueError("PDF page index is out of range")
+            if request["op"] == "text":
+                page = document[index]
+                try:
+                    text_page = page.get_textpage()
+                    try:
+                        text = text_page.get_text_bounded().replace("\r\n", "\n")
+                    finally:
+                        text_page.close()
+                finally:
+                    page.close()
+                reply({"ok": True, "pageIndex": index, "text": text})
+                continue
             width, height = document[index].get_size()
             pixel_scale = min(2.0, 2048.0 / max(width, height), (4_000_000.0 / (width * height)) ** 0.5)
             bitmap = document[index].render(scale=pixel_scale, fill_color=(255, 255, 255, 255))

@@ -2,6 +2,7 @@
 #include <QJsonObject>
 #include <QList>
 #include <QString>
+#include <QRectF>
 #include <optional>
 
 struct Stroke;
@@ -28,6 +29,11 @@ struct Annotation {
     int requestVersion = 1;
     QString status = "open";
     bool stale = false;
+    // Desktop-only state: never included in the tutor request as metadata.
+    QString draft;
+    bool retryPending = false;
+    bool retryQuestion = false;
+    QRectF region;
     QString tentativeText;
     std::optional<QString> correctedText;
     QString hint;

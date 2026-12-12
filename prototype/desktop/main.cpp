@@ -4,7 +4,7 @@
 #include "livecontext.h"
 #include "recovery.h"
 #include "paperdialog.h"
-#include "livecontext.h"
+#include "tutor.h"
 #include <QFileDialog>
 #include <QCryptographicHash>
 #include <QScrollArea>
@@ -67,6 +67,16 @@ class Desk : public QMainWindow {
     QAction *brushPanelAction = nullptr;
     QList<QAction*> implements;
     Notebook notebook = Notebook::create();
+    TutorScheduler tutor;
+    TrialLog trial;
+    QHash<QString, QString> visibleAnchors;
+    QLabel *delivery = new QLabel;
+    QLabel *recording = new QLabel("● 试写记录中");
+    QPushButton *retry = new QPushButton;
+    QPushButton *correct = new QPushButton("纠正误读");
+    QPushButton *understood = new QPushButton("✓ 已理解");
+    QPushButton *send = new QPushButton("发送");
+    QTimer deliveryTimer;
     QScrollArea *pagesView = new QScrollArea;
     QWidget *pagesContainer = new QWidget;
     QVBoxLayout *pagesLayout = nullptr;
@@ -317,6 +327,7 @@ class Desk : public QMainWindow {
     bool installNotebook(const Notebook &candidate, const QString &path, bool recovered) {
         if(candidate.pages.isEmpty()) return false;
         clearCheckpoint();
+        tutor.reset(); visibleAnchors.clear(); trial.resetInk(); delivery->clear();
         note->hide(); discussion->hide(); note->setParent(paper);
         activePaper=paper; context->setPaper(paper);
         loadingDocument=true; notebook=candidate; currentFile=path; pageId.clear();
@@ -339,7 +350,7 @@ class Desk : public QMainWindow {
         loadingDocument=false; dirty=recovered;
         const QString label = path.isEmpty() ? candidate.title : QFileInfo(path).fileName();
         setWindowTitle(recovered ? "墨伴 · 恢复 · "+label : "墨伴 · "+label);
-        activePaper=paper; pageId=notebook.pages.first().id; context->setPaper(paper); refresh(); updatePageGeometry(); fitPages(); scrollPageIntoView(paper);
+        activePaper=paper; pageId=notebook.pages.first().id; context->setPaper(paper); refresh(); updatePageGeometry(); fitPages(); scrollPageIntoView(paper); restoreAnchor();
         return true;
     }
     bool loadNotebook(const Notebook &loaded, const QString &path, bool recovered) {
@@ -398,6 +409,7 @@ class Desk : public QMainWindow {
         if(!confirmDiscard()) return;
         const QScopedValueRollback<bool> adjusting(adjustingView, true);
         clearCheckpoint();
+        tutor.reset(); visibleAnchors.clear(); trial.resetInk(); delivery->clear();
         note->hide(); discussion->hide(); note->setParent(paper);
         activePaper=paper; context->setPaper(paper);
         while(QLayoutItem *item=pagesLayout->takeAt(0)) {
@@ -409,7 +421,7 @@ class Desk : public QMainWindow {
         paper->pageMillimeters={297,210}; paper->paperStyle="blank"; paper->gridSpacing=8;
         paper->ruledSpacing=8; paper->ruledWidth=.3; paper->ruledLength=FullPaperWidth;
         paper->sourcePagePng.clear(); paper->sourcePageCacheKey.clear();
-        paper->setStrokes({}); paper->setDisplaySize({900,760}); pagesLayout->addWidget(paper); fitPages();
+        paper->selection.clear(); paper->setStrokes({}); paper->setDisplaySize({900,760}); pagesLayout->addWidget(paper); fitPages();
         dirty=false; setWindowTitle("墨伴 · 独立笔记"); context->setPaper(paper); refresh(); scrollPageIntoView(paper);
     }
     void openNotebook() {
@@ -469,6 +481,7 @@ class Desk : public QMainWindow {
             if(canvas==activePaper) refresh();
         };
         canvas->inkChanged=[this,canvas]{ scheduleCheckpoint(); if(canvas==activePaper) context->inkChanged(); };
+        canvas->trialEvent=paper->trialEvent;
         canvas->paletteRequested=paper->paletteRequested;
         canvas->installEventFilter(this);
         canvas->setFocusPolicy(Qt::StrongFocus);
@@ -510,12 +523,13 @@ class Desk : public QMainWindow {
         for(auto *widget:pagesContainer->findChildren<QWidget*>()) if(auto *candidate=dynamic_cast<Paper*>(widget)) if(candidate->property("pageId").toString()==id) {canvas=candidate;break;}
         if(activePaper==canvas) return;
         if(activePaper) { activePaper->selection.clear(); activePaper->update(); }
+        trial.resetInk();
         activePaper=canvas; pageId=id;
         if(activePaper->tool==Tool::Pen || activePaper->tool==Tool::Marker) brushes->setTool(activePaper->tool);
         note->hide(); discussion->hide();
         note->setParent(activePaper);
         for(auto *widget:pagesContainer->findChildren<QWidget*>()) if(auto *candidate=dynamic_cast<Paper*>(widget)) candidate->tool=paper->tool;
-        context->setPaper(activePaper); refresh();
+        context->setPaper(activePaper); restoreAnchor(); refresh();
         if (scroll) scrollPageIntoView(activePaper);
     }
     void addNotebookPage() {
@@ -583,10 +597,6 @@ protected:
     QMap<QString, QAction*> shortcutActions;
     QMenu *toolsMenu;
     QAction *shortcutSettingsAction;
-    QString prompt() const {
-        if (activePaper->selection == QList<int>{1,2,3,4,5,6}) return "如果 x 增加 1，y 会怎样变化？";
-        return "试着用一句话说说，圈出的这一处表达了什么？";
-    }
     void positionNote() {
         if (!note->isVisible()) return;
         note->adjustSize();
@@ -627,53 +637,131 @@ protected:
         if (!context->error().isEmpty()) status->setText(status->text()+"     ·     "+context->error());
         undoAction->setEnabled(activePaper->canUndo()); redoAction->setEnabled(activePaper->canRedo());
     }
-    Annotation *selectedAnnotation(bool create = false) {
-        auto ids = activePaper->selection;
-        if (ids.isEmpty()) return nullptr;
-        std::sort(ids.begin(), ids.end());
-        const auto hash = Annotation::geometryHash(activePaper->strokes, ids);
-        if (hash.isEmpty()) return nullptr;
+    Annotation *currentAnchor() {
+        const auto id = visibleAnchors.value(pageId);
         for (auto &a : notebook.annotations)
-            if (a.pageId == pageId && a.strokeIds == ids && a.anchorHash == hash && !a.stale)
-                return &a;
-        if (!create) return nullptr;
-        Annotation a;
-        a.anchorId = QUuid::createUuid().toString(QUuid::WithoutBraces);
-        a.pageId = pageId;
-        a.strokeIds = ids;
-        a.anchorHash = hash;
-        a.hint = prompt();
-        notebook.annotations.append(a);
-        scheduleCheckpoint();
-        return &notebook.annotations.last();
+            if (a.pageId == pageId && a.anchorId == id) return &a;
+        return nullptr;
+    }
+    void notice(const QString &text) {
+        delivery->setText(text);
+        deliveryTimer.start(4500);
+    }
+    void displayAnchor(const Annotation &a) {
+        const bool waiting = tutor.busy(a);
+        QStringList lines;
+        if (a.stale) lines << "基于旧笔迹";
+        if (waiting) lines << "等待墨伴回复…";
+        else if (a.retryPending) lines << "离线或请求失败 · 待重试";
+        if (a.correctedText || !a.tentativeText.isEmpty()) lines << a.correctedText.value_or(a.tentativeText);
+        if (!a.hint.isEmpty()) lines << a.hint;
+        hint->setText(lines.join("\n"));
+        retry->setVisible(a.stale || (a.retryPending && !waiting));
+        retry->setText(a.stale ? "按新笔迹重审" : a.retryQuestion ? "重试追问" : "重试提示");
+        correct->setEnabled(!a.stale);
+        understood->setChecked(a.status == "understood");
+        send->setEnabled(!waiting && !a.stale);
+        question->setReadOnly(waiting && a.retryQuestion);
+        if (question->text() != a.draft) question->setText(a.draft);
+        note->show();
+        positionNote();
+        if (discussion->isVisible()) updateThread();
+    }
+    void restoreAnchor() {
+        if (!visibleAnchors.contains(pageId))
+            for (const auto &a : std::as_const(notebook.annotations))
+                if (a.pageId == pageId) visibleAnchors[pageId] = a.anchorId;
+        if (auto *a = currentAnchor()) {
+            activePaper->selection = a->stale ? QList<int>{} : a->strokeIds;
+            activePaper->update();
+            displayAnchor(*a);
+        }
     }
     void selectionChanged(Paper *canvas) {
         if (canvas != activePaper) return;
         discussion->hide();
-        question->clear();
         if (canvas->selection.isEmpty()) { note->hide(); return; }
-        const auto image = canvas->strokeImage(canvas->selection);
-        if (!image.isNull())
-            crop->setPixmap(QPixmap::fromImage(image).scaled(220,70,Qt::KeepAspectRatio,Qt::SmoothTransformation));
-        const auto *a = selectedAnnotation(true);
-        hint->setText(a ? a->hint : prompt());
-        note->show();
-        positionNote();
+        auto ids = canvas->selection;
+        std::sort(ids.begin(), ids.end());
+        const auto hash = Annotation::geometryHash(canvas->strokes, ids);
+        if (hash.isEmpty()) return;
+        for (auto &a : notebook.annotations) {
+            if (a.pageId == pageId && a.strokeIds == ids && a.anchorHash == hash && !a.stale) {
+                visibleAnchors[pageId] = a.anchorId;
+                displayAnchor(a);
+                return;
+            }
+        }
+        Annotation a;
+        a.anchorId = freshId();
+        a.pageId = pageId;
+        a.strokeIds = ids;
+        a.anchorHash = hash;
+        for (const auto &stroke : std::as_const(canvas->strokes))
+            if (ids.contains(stroke.id)) a.region |= inkBounds(stroke);
+        visibleAnchors[pageId] = a.anchorId;
+        notebook.annotations.append(a);
+        tutor.request(notebook.annotations.last(), *canvas, context->snapshot(), {}, true);
     }
     void updateThread() {
-        const auto *a = selectedAnnotation();
-        QStringList messages{"墨伴（演示）\n" + (a ? a->hint : prompt())};
-        if (a) {
-            for (const auto &msg : a->messages)
-                messages.append((msg.role == "learner" ? "我\n" : "墨伴（预置回复）\n") + msg.text);
-        }
+        const auto *a = currentAnchor();
+        if (!a) return;
+        QStringList messages;
+        if (!a->hint.isEmpty()) messages.append("墨伴\n" + a->hint);
+        for (const auto &msg : a->messages)
+            messages.append((msg.role == "learner" ? "我\n" : "墨伴\n") + msg.text);
         history->setPlainText(messages.join("\n\n"));
         history->moveCursor(QTextCursor::End);
     }
     void showThread() {
-        if (activePaper->selection.isEmpty()) return;
+        const auto *a = currentAnchor();
+        if (!a) return;
+        crop->clear();
+        if (!a->stale) {
+            const auto image = activePaper->strokeImage(a->strokeIds);
+            crop->setPixmap(QPixmap::fromImage(image).scaled(220,70,Qt::KeepAspectRatio,Qt::SmoothTransformation));
+        }
         discussion->show();
         updateThread(); question->setFocus();
+    }
+    void observeCanvas(Paper *canvas, bool enabled) {
+        canvas->trialEvent = {};
+        if (enabled) canvas->trialEvent = [this](TrialLog::Event event, QRectF region){ trial.observe(event, region); };
+    }
+    void setupTrial(QMenu *menu) {
+        auto *toggle = toolsMenu->addAction("试写记录");
+        toggle->setObjectName("trialLog");
+        toggle->setCheckable(true);
+        menu->addAction(toggle);
+        auto *exportLog = toolsMenu->addAction("导出试写记录…");
+        menu->addAction(exportLog);
+        exportLog->setEnabled(false);
+        trial.failed = [this,toggle]{
+            notice("记录写入失败，已停止");
+            QTimer::singleShot(0, toggle, [toggle]{ toggle->setChecked(false); });
+        };
+        connect(toggle,&QAction::toggled,this,[this,toggle,exportLog](bool enabled){
+            if (enabled) {
+                if (QMessageBox::question(this,"试写记录",
+                    "仅在本机记录停顿、擦改、撤销、圈选、纠错和理解的时间。不记录笔迹或文字，不上传。开始记录？",
+                    QMessageBox::Yes|QMessageBox::No,QMessageBox::No) != QMessageBox::Yes) {
+                    toggle->setChecked(false);
+                    return;
+                }
+                const auto dir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/trials";
+                if (!trial.start(dir)) { notice("无法保存试写记录"); toggle->setChecked(false); return; }
+            } else trial.stop();
+            recording->setVisible(enabled);
+            exportLog->setEnabled(!enabled && QFileInfo::exists(trial.path()));
+            for (auto *w : pagesContainer->findChildren<QWidget*>())
+                if (auto *canvas = dynamic_cast<Paper*>(w)) observeCanvas(canvas, enabled);
+        });
+        connect(exportLog,&QAction::triggered,this,[this]{
+            if (QMessageBox::question(this,"导出试写记录","试写者是否同意导出本次记录的事件时间与停顿时长？",
+                                      QMessageBox::Yes|QMessageBox::No,QMessageBox::No) != QMessageBox::Yes) return;
+            const auto path = QFileDialog::getSaveFileName(this,"导出试写记录","trial.jsonl","JSON Lines (*.jsonl)");
+            if (!path.isEmpty() && !QFile::copy(trial.path(),path)) notice("导出失败，请选择新文件名");
+        });
     }
     void editShortcuts() {
         QDialog dialog(this);
@@ -761,7 +849,7 @@ protected:
         return QMainWindow::eventFilter(watched,event);
     }
 public:
-    Desk() {
+    explicit Desk(TutorScheduler::Transport transport = {}) : tutor(notebook, std::move(transport)) {
         setWindowTitle("墨伴 · 桌面原型");
         resize(1020,680);
         setStyleSheet(R"(
@@ -929,6 +1017,19 @@ public:
         documentMenu->addSeparator();
         documentMenu->addAction(shortcutSettingsAction);
         documentMenu->addAction(folder);
+        setupTrial(documentMenu);
+        auto *anchors = toolsMenu->addMenu("本页批注");
+        connect(anchors, &QMenu::aboutToShow, this, [this,anchors]{
+            anchors->clear();
+            for (const auto &a : std::as_const(notebook.annotations)) {
+                if (a.pageId != pageId) continue;
+                auto *action = anchors->addAction(QString("批注 %1 · %2").arg(anchors->actions().size()+1)
+                    .arg(a.stale ? "基于旧笔迹" : a.retryPending ? "待重试" : a.status=="understood" ? "✓" : "?"));
+                connect(action,&QAction::triggered,this,[this,id=a.anchorId]{
+                    discussion->hide(); visibleAnchors[pageId]=id; restoreAnchor();
+                });
+            }
+        });
         head->addWidget(toolStatus); column->addLayout(head);
         column->addWidget(brushes);
         auto body=new QHBoxLayout; body->setSpacing(12); column->addLayout(body,1);
@@ -950,40 +1051,100 @@ public:
         }
         status->setObjectName("status");
         navigation->addWidget(status, 1);
+        delivery->setObjectName("tutorNotice");
+        navigation->addWidget(delivery);
+        deliveryTimer.setSingleShot(true);
+        connect(&deliveryTimer,&QTimer::timeout,delivery,&QLabel::clear);
+        recording->setObjectName("trialIndicator");
+        recording->setStyleSheet("color:#b13524;font-weight:bold");
+        recording->hide();
+        navigation->addWidget(recording);
         column->addLayout(navigation);
         auto buildInfo = new QLabel(QString::fromStdString(BuildMetadata::current().displayText()));
         buildInfo->setObjectName("buildInfo");
         buildInfo->setTextInteractionFlags(Qt::TextSelectableByMouse);
         column->addWidget(buildInfo);
 
-        note->setObjectName("note"); note->setFixedWidth(150);
+        note->setObjectName("note"); note->setFixedWidth(182);
         auto margin=new QVBoxLayout(note);
-        margin->addWidget(new QLabel("页边批注 · 演示"));
+        margin->addWidget(new QLabel("页边批注"));
         hint->setTextFormat(Qt::PlainText); hint->setWordWrap(true); margin->addWidget(hint);
+        tutor.changed = [this](const Annotation &a){
+            scheduleCheckpoint();
+            if (a.pageId == pageId && visibleAnchors.value(pageId) == a.anchorId) displayAnchor(a);
+            else if (!tutor.busy(a)) {
+                for (int i=0;i<notebook.pages.size();++i)
+                    if (notebook.pages.at(i).id == a.pageId)
+                        notice(QString("第 %1 页 · %2").arg(i+1).arg(a.retryPending ? "待重试" : "墨伴已回复"));
+            }
+        };
+        hint->setObjectName("tutorHint");
+        retry->setObjectName("retryTutor");
+        correct->setObjectName("correctTutor");
+        understood->setObjectName("markUnderstood");
+        understood->setCheckable(true);
+        margin->addWidget(retry); margin->addWidget(correct); margin->addWidget(understood);
+        connect(retry,&QPushButton::clicked,this,[this]{
+            auto *a = currentAnchor();
+            if (!a) return;
+            const bool review = a->stale;
+            if (review) {
+                if (!TutorScheduler::retarget(*a,activePaper->strokes)) {
+                    notice("请先在原位置改写笔迹");
+                    return;
+                }
+                activePaper->selection = a->strokeIds;
+                activePaper->update();
+                discussion->hide();
+            }
+            tutor.request(*a,*activePaper,context->snapshot(), review || !a->retryQuestion ? QString{} : a->draft.trimmed());
+        });
+        connect(correct,&QPushButton::clicked,this,[this]{
+            const auto *selected = currentAnchor();
+            if (!selected) return;
+            const auto id = selected->anchorId;
+            bool ok = false;
+            const auto text = QInputDialog::getText(this,"纠正误读","正确的转写",QLineEdit::Normal,
+                                     selected->correctedText.value_or(selected->tentativeText),&ok).trimmed();
+            auto *a = currentAnchor();
+            if (!ok || text.isEmpty() || !a || a->anchorId != id || a->stale) return;
+            a->correctedText = text;
+            trial.observe(TrialLog::Correction);
+            tutor.request(*a,*activePaper,context->snapshot());
+        });
+        connect(understood,&QPushButton::clicked,this,[this](bool checked){
+            if (auto *a = currentAnchor()) {
+                a->status = checked ? "understood" : "open";
+                if (checked) trial.observe(TrialLog::Understood);
+                scheduleCheckpoint();
+            }
+        });
         auto ask=new QPushButton("问墨伴"); ask->setObjectName("ask"); margin->addWidget(ask);
         connect(ask,&QPushButton::clicked,this,[this]{showThread();}); note->hide();
 
         discussion->setObjectName("thread"); discussion->setFixedWidth(255); body->addWidget(discussion);
         auto chat=new QVBoxLayout(discussion); auto chatHead=new QHBoxLayout;
-        chatHead->addWidget(new QLabel("选区讨论 · 本地演示")); chatHead->addStretch();
+        chatHead->addWidget(new QLabel("选区讨论")); chatHead->addStretch();
         auto close=new QPushButton("收起"); chatHead->addWidget(close); chat->addLayout(chatHead);
         connect(close,&QPushButton::clicked,discussion,&QWidget::hide);
         chat->addWidget(crop); history->setReadOnly(true); chat->addWidget(history,1);
         question->setPlaceholderText("对这处笔迹追问…"); chat->addWidget(question);
-        auto send=new QPushButton("发送"); chat->addWidget(send);
+        chat->addWidget(send);
+        connect(question,&QLineEdit::textEdited,this,[this](const QString &text){
+            if (auto *a=currentAnchor()) {
+                a->draft=text;
+                if (a->retryQuestion && !tutor.busy(*a)) {
+                    a->retryPending = a->retryQuestion = false;
+                    displayAnchor(*a);
+                }
+                scheduleCheckpoint();
+            }
+        });
         auto submit=[this]{
-            QString text=question->text().trimmed();
-            if (text.isEmpty() || activePaper->selection.isEmpty()) return;
-            auto *a = selectedAnnotation(true);
-            if (!a) return;
-            auto append = [a](const QString &role, const QString &body) {
-                a->messages.append({QUuid::createUuid().toString(QUuid::WithoutBraces), role, body,
-                                    QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs), "desktop"});
-            };
-            append("learner", text);
-            append("tutor", "可以在下一行写出你的想法，再圈出来一起看。");
-            scheduleCheckpoint();
-            question->clear(); updateThread();
+            auto *a=currentAnchor();
+            const auto text=question->text().trimmed();
+            if (!a || a->stale || text.isEmpty() || tutor.busy(*a)) return;
+            tutor.request(*a,*activePaper,context->snapshot(),text);
         };
         connect(send,&QPushButton::clicked,this,submit); connect(question,&QLineEdit::returnPressed,this,submit);
         discussion->hide();

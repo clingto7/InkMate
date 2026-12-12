@@ -6,6 +6,9 @@
 #include <QSignalBlocker>
 
 #include <QtTest>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QNetworkProxy>
 #include <stdexcept>
 #include <QTemporaryDir>
 #include <QFileDialog>
@@ -156,9 +159,220 @@ static int verifyViewNavigation(QApplication &app) {
     return 0;
 }
 
+static Paper *firstCanvas(Desk &desk) {
+    for (auto *w : desk.findChildren<QWidget*>())
+        if (auto *canvas=dynamic_cast<Paper*>(w)) return canvas;
+    throw std::runtime_error("missing canvas");
+}
+
+static void testGesture(Paper *p, Tool tool, QPoint offset = {}) {
+    p->tool = tool;
+    const auto start = p->inkArea().center().toPoint() + offset;
+    QTest::mousePress(p, Qt::LeftButton, {}, start);
+    if (tool == Tool::Lasso) {
+        for (auto delta : {QPoint(60,0), QPoint(60,60), QPoint(0,60)})
+            QTest::mouseMove(p, start+delta);
+    }
+    QTest::mouseRelease(p, Qt::LeftButton, {}, tool == Tool::Lasso ? start : start+QPoint(20,10));
+}
+
+static void correctSign(Desk &desk) {
+    QTimer::singleShot(0, &desk, []{
+        auto *dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
+        if (dialog) { dialog->setTextValue("a-b"); dialog->accept(); }
+    });
+    desk.findChild<QPushButton*>("correctTutor")->click();
+}
+
+static void verifyTransport() {
+    QTcpServer server;
+    verify(server.listen(QHostAddress::LocalHost, 0), "loopback tutor server starts");
+    const auto proxy = QNetworkProxy::applicationProxy();
+    QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy);
+    qputenv("INKMATE_BACKEND_URL", "http://127.0.0.1:" + QByteArray::number(server.serverPort()));
+    auto book=Notebook::create();
+    Paper canvas;
+    canvas.setProperty("pageId",book.pages.first().id);
+    testGesture(&canvas,Tool::Pen);
+    book.pages.first().strokes=canvas.strokes;
+    Annotation note;
+    note.anchorId=QUuid::createUuid().toString(QUuid::WithoutBraces);
+    note.pageId=book.pages.first().id;
+    note.strokeIds={canvas.strokes.first().id};
+    note.anchorHash=Annotation::geometryHash(canvas.strokes,note.strokeIds);
+    note.draft="not sent";
+    book.annotations.append(note);
+    auto &a=book.annotations.first();
+    TutorScheduler tutor(book);
+    QByteArray request;
+    bool drop=false;
+    QObject::connect(&server,&QTcpServer::newConnection,&server,[&]{
+        auto *socket=server.nextPendingConnection();
+        QObject::connect(socket,&QTcpSocket::readyRead,&server,[&,socket]{
+            request+=socket->readAll();
+            int split=request.indexOf("\r\n\r\n");
+            if (split<0) return;
+            const auto body=QJsonDocument::fromJson(request.mid(split+4)).object();
+            if (body.isEmpty()) return;
+            if (drop) { socket->abort(); return; }
+            auto reply=body;
+            reply["hint"]="transport OK";
+            auto bytes=QJsonDocument(reply).toJson(QJsonDocument::Compact);
+            socket->write("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: "+
+                          QByteArray::number(bytes.size())+"\r\n\r\n"+bytes);
+            socket->disconnectFromHost();
+        });
+    });
+    tutor.request(a,canvas,{}, {},true);
+    verify(QTest::qWaitFor([&]{return !tutor.busy(a);},5000) && a.hint=="transport OK" &&
+           request.startsWith("POST /api/v1/tutor/margin-note ") && !request.contains("not sent") &&
+           !request.contains("draft") && !request.contains("trial"), "HTTP hint excludes unsent drafts and trial metadata");
+    request.clear();
+    drop=true;
+    tutor.request(a,canvas,{},"why");
+    verify(QTest::qWaitFor([&]{return !tutor.busy(a);},5000) && a.draft=="why" && a.retryQuestion &&
+           request.startsWith("POST /api/v1/tutor/discuss "), "socket disconnect leaves the question retryable");
+    qunsetenv("INKMATE_BACKEND_URL");
+    QNetworkProxy::setApplicationProxy(proxy);
+}
+
+static int verifyTutor(QApplication &app) {
+    verifyTransport();
+    struct Call { QJsonObject body; TutorScheduler::Completion done; };
+    QList<Call> calls;
+    Desk desk([&](QString,QJsonObject body,TutorScheduler::Completion done){ calls.append({body,done}); });
+    desk.show(); app.processEvents();
+    auto *canvas=firstCanvas(desk);
+    auto *hint=desk.findChild<QLabel*>("tutorHint");
+    auto *retry=desk.findChild<QPushButton*>("retryTutor");
+    auto trigger=[&](QString label){
+        for (auto *a : desk.findChildren<QAction*>()) if (a->text()==label) { a->trigger(); app.processEvents(); return; }
+        throw std::runtime_error("missing page action");
+    };
+    auto answer=[&](int i,QString text){
+        auto result=calls.at(i).body;
+        result["hint"]=text;
+        result["reply"]=text;
+        calls.at(i).done(result);
+    };
+    testGesture(canvas,Tool::Pen);
+    testGesture(canvas,Tool::Lasso,{-10,-10});
+    verify(calls.size()==1 && calls.first().body["requestVersion"]==1, "lasso starts one anchored request");
+    correctSign(desk);
+    verify(calls.size()==2 && calls[1].body["requestVersion"]==2 &&
+           calls[1].body["anchorHash"]==calls[0].body["anchorHash"] && calls[1].body["correctedText"]=="a-b",
+           "transcription correction advances version without changing the geometry");
+    trigger("添加下一页");
+    answer(1,"corrected hint");
+    verify(!hint->isVisible() && desk.findChild<QLabel*>("tutorNotice")->text().contains("第 1 页"),
+           "off-page completion notifies without displaying a note on page two");
+    trigger("上一页");
+    answer(0,"obsolete hint");
+    verify(hint->isVisible() && hint->text().contains("corrected hint") && !hint->text().contains("obsolete"),
+           "old response cannot replace the corrected original-page hint");
+    correctSign(desk);
+    canvas->undo();
+    answer(2,"old ink");
+    verify(retry->isVisible() && hint->text().contains("基于旧笔迹") && hint->text().contains("old ink"),
+           "missing stroke preserves the old answer with a stale marker");
+    testGesture(canvas,Tool::Pen,{1,2});
+    retry->click();
+    verify(calls.size()==4 && calls[3].body["strokeIds"]!=calls[2].body["strokeIds"] &&
+           calls[3].body["anchorHash"]!=calls[2].body["anchorHash"] && calls[3].body["requestVersion"]==4,
+           "one-click review targets rewritten ink");
+    answer(3,"new ink");
+    desk.findChild<QPushButton*>("ask")->click();
+    auto *input=desk.findChild<QWidget*>("thread")->findChild<QLineEdit*>();
+    QTest::keyClicks(input,"why");
+    QTest::keyClick(input,Qt::Key_Return);
+    verify(calls.size()==5 && calls[4].body["question"]=="why", "follow-up sent");
+    calls[4].done({});
+    verify(input->text()=="why" && retry->isVisible() && hint->text().contains("待重试"),
+           "dropped connection preserves unsent draft");
+    retry->click();
+    verify(calls.size()==6 && calls[5].body["requestVersion"]==6 && calls[5].body["question"]=="why",
+           "explicit retry increments version and sends the same question");
+    answer(5,"new answer");
+    verify(input->text().isEmpty() && desk.findChild<QTextEdit*>()->toPlainText().contains("new answer"),
+           "successful response commits the conversation and clears the sent draft");
+    return 0;
+}
+
+static int verifyTrial(QApplication &app) {
+    QTemporaryDir tmp;
+    TrialLog log;
+    log.observe(TrialLog::Undo);
+    verify(QDir(tmp.path()).entryList(QDir::Files).isEmpty(), "disabled logger creates no file");
+    verify(log.start(tmp.path()), "local JSONL can be created");
+    log.observe(TrialLog::Erase,{.1,.2,.1,.1});
+    log.observe(TrialLog::PenUp,{.8,.8,.1,.1});
+    log.observe(TrialLog::PenDown);
+    log.observe(TrialLog::PenUp,{.15,.22,.02,.02});
+    log.stop();
+    log.observe(TrialLog::Correction);
+    QFile file(log.path());
+    verify(file.open(QIODevice::ReadOnly), "trial file readable");
+    QStringList events;
+    while (!file.atEnd()) {
+        auto row=QJsonDocument::fromJson(file.readLine()).object();
+        events.append(row["event"].toString());
+        verify(row["timestamp"].isString() && row.size()==(events.last()=="pause"?3:2),
+               "only timestamp, event and optional pause duration are recorded");
+    }
+    verify(events==QStringList{"erase","pause","rewrite"}, "only same-area rewriting is classified, stop is immediate");
+    QStandardPaths::setTestModeEnabled(true);
+    app.setApplicationName("inkmate-trial-"+QUuid::createUuid().toString(QUuid::WithoutBraces));
+    const auto root=QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
+    QDir logs(root+"/trials");
+    Desk desk;
+    desk.show(); app.processEvents();
+    auto *toggle=desk.findChild<QAction*>("trialLog");
+    auto *indicator=desk.findChild<QLabel*>("trialIndicator");
+    auto *canvas=firstCanvas(desk);
+    testGesture(canvas,Tool::Pen);
+    verify(!toggle->isChecked() && !indicator->isVisible() && !logs.exists(), "trial recording defaults to off");
+    QTimer::singleShot(0,&desk,[]{
+        if (auto *box=qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) box->button(QMessageBox::Yes)->click();
+    });
+    toggle->trigger();
+    verify(indicator->isVisible() && toggle->isChecked(), "explicit opt-in displays recording indicator");
+    testGesture(canvas,Tool::Pen);
+    testGesture(canvas,Tool::Pen);
+    testGesture(canvas,Tool::Eraser);
+    testGesture(canvas,Tool::Pen);
+    canvas->undo();
+    testGesture(canvas,Tool::Pen);
+    testGesture(canvas,Tool::Lasso,{-10,-10});
+    correctSign(desk);
+    desk.findChild<QPushButton*>("markUnderstood")->click();
+    toggle->trigger();
+    const auto files=logs.entryList({"*.jsonl"}, QDir::Files);
+    verify(!indicator->isVisible() && files.size()==1, "stopping hides indicator and closes one local stream");
+    QFile recording(logs.filePath(files.first()));
+    verify(recording.open(QIODevice::ReadOnly), "recording readable");
+    const auto size=recording.size();
+    QSet<QString> seen;
+    while (!recording.atEnd()) {
+        const auto row=QJsonDocument::fromJson(recording.readLine()).object();
+        seen.insert(row["event"].toString());
+        verify(!row.contains("pageId") && !row.contains("text") && !row.contains("strokeIds"), "no notebook data logged");
+    }
+    verify(seen==QSet<QString>{"pause","erase","rewrite","undo","lasso","correction","understood"},
+           "desktop actions record all six trial categories");
+    testGesture(canvas,Tool::Pen);
+    canvas->undo();
+    verify(recording.size()==size,"writing and undo after switch-off append nothing");
+    recording.close();
+    recording.remove();
+    QDir().rmdir(logs.absolutePath());
+    QDir().rmdir(root);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     QApplication app(argc, argv);
+    qunsetenv("INKMATE_BACKEND_URL");
     app.setOrganizationName("InkMate"); app.setApplicationName("InkMate brush regression");
     QTemporaryDir settingsDir;
     QSettings::setPath(QSettings::NativeFormat,QSettings::UserScope,settingsDir.path());
@@ -166,6 +380,8 @@ int main(int argc, char **argv) {
     verify(recoveryDir.isValid(), "navigation recovery directory is isolated");
     qputenv("INKMATE_RECOVERY_DIR", QDir(recoveryDir.path()).filePath("recovery").toLocal8Bit());
     if(argc>1 && QByteArray(argv[1])=="--verify-view-navigation") return verifyViewNavigation(app);
+    if (app.arguments().contains("--verify-tutor")) return verifyTutor(app);
+    if (app.arguments().contains("--verify-trial")) return verifyTrial(app);
     auto blankNotebook=Notebook::create();
     verify(blankNotebook.pages.size()==1 && blankNotebook.pages[0].millimeters==QSizeF(297,210),
            "new portable notebook defaults to one A4 landscape page");
@@ -648,6 +864,11 @@ int main(int argc, char **argv) {
     QTest::mouseClick(ask, Qt::LeftButton);
     app.processEvents();
     verify(discussion->isVisible(), "asking opens the anchored discussion");
+    auto *offlineQuestion = discussion->findChild<QLineEdit*>();
+    QTest::keyClicks(offlineQuestion, "offline draft");
+    QTest::keyClick(offlineQuestion, Qt::Key_Return);
+    verify(offlineQuestion->text() == "offline draft" && desk.findChild<QPushButton*>("retryTutor")->isVisible(),
+           "no backend keeps the draft for explicit retry before further writing and OCR");
     read();
     verify(latest.value("revision") == revisionBeforeLasso,
            "lasso and discussion do not change the OCR revision");
@@ -751,6 +972,12 @@ int main(int argc, char **argv) {
     };
     verify(answerDialog("保存笔记…",notebookPath,false) && QFileInfo::exists(notebookPath),
         "notebook is saved as one portable file through the UI");
+    QFile offlineFile(notebookPath);
+    verify(offlineFile.open(QIODevice::ReadOnly), "saved offline notebook is readable");
+    auto offlineBook = Notebook::fromJson(QJsonDocument::fromJson(offlineFile.readAll()).object());
+    offlineFile.close();
+    verify(offlineBook && !offlineBook->annotations.isEmpty() && offlineBook->annotations.first().retryPending &&
+           offlineBook->annotations.first().draft == "offline draft", "offline draft survives handwriting, OCR and save");
     chooseTool("钢笔"); drawOn(secondPage,{{.7,.7},{.74,.72}});
     verify(secondPage->strokes.size()==7,"a post-save pen gesture marks the document unsaved");
         verify(answerDialog("打开笔记…",notebookPath,true),"destructive open prompts before replacing unsaved work");

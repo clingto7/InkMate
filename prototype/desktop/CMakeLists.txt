@@ -37,7 +37,7 @@ target_compile_definitions(InkMateBuildMetadata PRIVATE
     INKMATE_BUILD_CHANNEL="${INKMATE_BUILD_CHANNEL}"
 )
 
-set(INKMATE_DESK_SOURCES paper.cpp annotation.cpp brush.cpp paperdialog.cpp livecontext.cpp privatepython.cpp pdfdocument.cpp pdfexport.cpp recovery.cpp viewtransform.cpp classroomverification.cpp)
+set(INKMATE_DESK_SOURCES tutor.cpp triallog.cpp paper.cpp annotation.cpp brush.cpp paperdialog.cpp livecontext.cpp privatepython.cpp pdfdocument.cpp pdfexport.cpp recovery.cpp viewtransform.cpp classroomverification.cpp)
 
 # A selected derivative bundle is generated once on the authoring Mac and
 # checked in here. Target builds only consume the ready-to-use native assets.
@@ -91,6 +91,9 @@ if(BUILD_TESTING)
     target_compile_definitions(InkMateRegression PRIVATE INKMATE_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
     qt_add_resources(InkMateRegression ocr_worker PREFIX "/inkmate" FILES ocr.py)
     qt_add_resources(InkMateRegression pdf_worker PREFIX "/inkmate" FILES pdf_worker.py)
+    add_test(NAME desktop-tutor-async COMMAND InkMateRegression --verify-tutor)
+    add_test(NAME desktop-trial-log COMMAND InkMateRegression --verify-trial)
+    set_tests_properties(desktop-tutor-async desktop-trial-log PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 45)
     add_test(NAME desktop-regression COMMAND InkMateRegression)
     set_tests_properties(desktop-regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     add_test(NAME desktop-toolbar-ui-regression COMMAND InkMateRegression --verify-toolbar)

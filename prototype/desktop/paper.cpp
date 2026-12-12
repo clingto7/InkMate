@@ -326,6 +326,7 @@ void Paper::remember() {
 }
 void Paper::undo() {
     if (down || past.isEmpty()) return;
+    if (trialEvent) trialEvent(TrialLog::Undo, {});
     future.append(strokes); strokes=past.takeLast();
     clearSelection(); update(); if (inkChanged) inkChanged(); if (changed) changed();
 }
@@ -333,6 +334,12 @@ void Paper::redo() {
     if (down || future.isEmpty()) return;
     past.append(strokes); strokes=future.takeLast();
     clearSelection(); update(); if (inkChanged) inkChanged(); if (changed) changed();
+}
+QRectF inkBounds(const Stroke &stroke) {
+    QRectF bounds;
+    for (const auto &sample : stroke.samples)
+        bounds |= QRectF(sample.page, QSizeF(.00001, .00001));
+    return bounds;
 }
 void Paper::eraseBetween(QPointF from, QPointF to) {
     QPainterPath motion(from);
@@ -343,6 +350,7 @@ void Paper::eraseBetween(QPointF from, QPointF to) {
     for (qsizetype i=strokes.size(); i-->0;) {
         if (!area.intersects(pathFor(strokes[i]))) continue;
         if (!erased) { remember(); erased=true; clearSelection(); }
+        if (trialEvent) trialEvent(TrialLog::Erase, inkBounds(strokes[i]));
         strokes.removeAt(i);
     }
 }
@@ -353,6 +361,7 @@ void Paper::apply(QEvent::Type phase, QPointF pos, Sample sample, bool eraser) {
         down=true; erased=false; lastPos=pos; gestureTool=eraser ? Tool::Eraser : tool;
         if (gestureTool==Tool::Lasso) { clearSelection(); lasso.clear(); }
         if (gestureTool==Tool::Pen || gestureTool==Tool::Marker) {
+            if (trialEvent) trialEvent(TrialLog::PenDown, {});
             remember(); strokes.append({nextId++,gestureTool,{},brushAppearance});
         }
     }
@@ -367,10 +376,13 @@ void Paper::apply(QEvent::Type phase, QPointF pos, Sample sample, bool eraser) {
     lastPos=pos;
     if (phase==QEvent::TabletRelease) {
         down=false;
+        if (trialEvent && (gestureTool==Tool::Pen || gestureTool==Tool::Marker))
+            trialEvent(TrialLog::PenUp, inkBounds(strokes.last()));
         if (gestureTool==Tool::Lasso) {
             QPainterPath region;
             region.addPolygon(lasso); region.closeSubpath();
             for (const auto &s : strokes) if (region.intersects(pathFor(s))) selection.append(s.id);
+            if (trialEvent) trialEvent(TrialLog::Lasso, {});
             lasso.clear(); if (selected) selected();
         }
     }

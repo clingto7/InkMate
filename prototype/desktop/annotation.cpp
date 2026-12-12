@@ -29,10 +29,15 @@ QJsonObject Annotation::toJson() const {
     for (const auto &msg : messages)
         history.append(QJsonObject{{"id", msg.id}, {"role", msg.role}, {"text", msg.text},
                                    {"createdAt", msg.createdAt}, {"source", msg.source}});
-    return {{"anchorId", anchorId}, {"pageId", pageId}, {"strokeIds", ids}, {"anchorHash", anchorHash},
+    QJsonObject result{{"anchorId", anchorId}, {"pageId", pageId}, {"strokeIds", ids}, {"anchorHash", anchorHash},
             {"requestVersion", requestVersion}, {"status", status}, {"stale", stale},
             {"tentativeText", tentativeText}, {"correctedText", correctedText ? QJsonValue(*correctedText) : QJsonValue::Null},
             {"hint", hint}, {"lectureRefs", refs}, {"messages", history}};
+    if (!draft.isEmpty()) result["draft"] = draft;
+    if (retryPending) result["retryPending"] = true;
+    if (retryQuestion) result["retryQuestion"] = true;
+    if (region.isValid()) result["region"] = QJsonArray{region.x(), region.y(), region.width(), region.height()};
+    return result;
 }
 
 std::optional<Annotation> Annotation::fromJson(const QJsonObject &o) {
@@ -57,6 +62,11 @@ std::optional<Annotation> Annotation::fromJson(const QJsonObject &o) {
     if (a.strokeIds.isEmpty() ||
         std::adjacent_find(a.strokeIds.cbegin(), a.strokeIds.cend()) != a.strokeIds.cend()) return {};
     a.stale = o["stale"].toBool();
+    a.draft = o["draft"].toString();
+    a.retryPending = o["retryPending"].toBool();
+    a.retryQuestion = a.retryPending && o["retryQuestion"].toBool();
+    const auto box = o["region"].toArray();
+    if (box.size() == 4) a.region = QRectF(box[0].toDouble(), box[1].toDouble(), box[2].toDouble(), box[3].toDouble());
     a.tentativeText = o["tentativeText"].toString();
     const auto corrected = o["correctedText"];
     if (corrected.isString()) a.correctedText = corrected.toString();

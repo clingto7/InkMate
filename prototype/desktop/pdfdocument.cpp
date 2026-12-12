@@ -150,3 +150,58 @@ std::optional<QList<PdfRenderedPage>> PdfDocument::render(const QByteArray &pdf,
     if (!process.waitForFinished(10000)) process.kill();
     return result;
 }
+
+#include <QTimer>
+
+void PdfDocument::extractText(QObject *owner, const QByteArray &pdf,
+                              std::function<void(QJsonArray, QString)> done) {
+    QFile script(":/inkmate/pdf_worker.py");
+    if (pdf.isEmpty() || !script.open(QIODevice::ReadOnly)) {
+        QTimer::singleShot(0, owner, [done]{ done({}, "PDF or worker unavailable"); });
+        return;
+    }
+    auto *worker = new QProcess(owner);
+    auto *deadline = new QTimer(worker);
+    deadline->setSingleShot(true);
+    // One outstanding page at a time; the GUI never waits on the worker pipe.
+    struct State { int count = -1; QJsonArray pages; bool finished = false; };
+    auto state = std::make_shared<State>();
+    auto finish = [worker, state, done](QString error) {
+        if (state->finished) return;
+        state->finished = true;
+        if (worker->state() != QProcess::NotRunning) worker->kill();
+        worker->deleteLater();
+        done(error.isEmpty() ? state->pages : QJsonArray{}, error);
+    };
+    QObject::connect(deadline, &QTimer::timeout, owner, [finish]{ finish("PDF text extraction timed out"); });
+    QObject::connect(worker, &QProcess::errorOccurred, owner, [worker, finish]{ finish(worker->errorString()); });
+    QObject::connect(worker, &QProcess::finished, owner, [finish, state](int code) {
+        finish(code == 0 && state->count == state->pages.size() ? QString() : "Incomplete PDF text");
+    });
+    QObject::connect(worker, &QProcess::started, owner, [worker, pdf]{
+        QByteArray header;
+        QDataStream out(&header, QIODevice::WriteOnly);
+        out << quint64(pdf.size());
+        worker->write(header);
+        worker->write(pdf);
+    });
+    QObject::connect(worker, &QProcess::readyReadStandardOutput, owner, [worker, state, finish, deadline] {
+        while (!state->finished && worker->canReadLine()) {
+            const auto response = QJsonDocument::fromJson(worker->readLine()).object();
+            if (!response["ok"].toBool()) return finish(response["error"].toString("Invalid PDF worker reply"));
+            if (state->count < 0) {
+                state->count = response["pages"].toArray().size();
+                if (!state->count) return finish("Empty PDF");
+            } else {
+                if (response["pageIndex"].toInt(-1) != state->pages.size() || !response["text"].isString())
+                    return finish("Invalid PDF page order");
+                state->pages.append(QJsonObject{{"pageIndex", response["pageIndex"]}, {"text", response["text"]}});
+            }
+            deadline->start(30000);
+            if (state->pages.size() == state->count) worker->closeWriteChannel();
+            else worker->write("{\"op\":\"text\",\"page\":" + QByteArray::number(state->pages.size()) + "}\n");
+        }
+    });
+    deadline->start(30000);
+    worker->start(configurePrivatePython(*worker), {"-u", "-c", QString::fromUtf8(script.readAll()), "--stream"});
+}

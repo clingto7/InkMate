@@ -149,7 +149,11 @@ static void verifyFailedTransitions(const QString &root) {
 }
 
 static int childMain(QApplication &app, const QStringList &args) {
-    Desk desk;
+    Desk desk([](QString, QJsonObject body, TutorScheduler::Completion done){
+        body["hint"] = "Check the sign";
+        body["reply"] = "Look at the prior ratio";
+        done(body);
+    });
     if (args.at(1) == "--discard") {
         desk.show(); app.processEvents();
         Paper *canvas = nullptr;
