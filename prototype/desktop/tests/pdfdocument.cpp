@@ -95,7 +95,7 @@ private slots:
         }
 
         const auto encoded = notebook.toJson();
-        QCOMPARE(encoded.value("version").toInt(), 2);
+        QCOMPARE(encoded.value("version").toInt(), 3);
         QCOMPARE(encoded.value("sourcePdfSha256").toString().toLatin1(),
                  QCryptographicHash::hash(pdf, QCryptographicHash::Sha256).toHex());
         const auto loaded = Notebook::fromJson(encoded);

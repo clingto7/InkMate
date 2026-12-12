@@ -37,7 +37,7 @@ target_compile_definitions(InkMateBuildMetadata PRIVATE
     INKMATE_BUILD_CHANNEL="${INKMATE_BUILD_CHANNEL}"
 )
 
-set(INKMATE_DESK_SOURCES paper.cpp brush.cpp paperdialog.cpp livecontext.cpp privatepython.cpp pdfdocument.cpp pdfexport.cpp recovery.cpp viewtransform.cpp classroomverification.cpp)
+set(INKMATE_DESK_SOURCES paper.cpp annotation.cpp brush.cpp paperdialog.cpp livecontext.cpp privatepython.cpp pdfdocument.cpp pdfexport.cpp recovery.cpp viewtransform.cpp classroomverification.cpp)
 
 # A selected derivative bundle is generated once on the authoring Mac and
 # checked in here. Target builds only consume the ready-to-use native assets.
@@ -98,7 +98,7 @@ if(BUILD_TESTING)
     add_test(NAME desktop-navigation-roundtrip COMMAND InkMateRegression --verify-view-navigation)
     set_tests_properties(desktop-navigation-roundtrip PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
-    add_executable(InkMateBrushesRegression tests/brushes.cpp paper.cpp brush.cpp)
+    add_executable(InkMateBrushesRegression tests/brushes.cpp paper.cpp annotation.cpp brush.cpp)
     target_link_libraries(InkMateBrushesRegression PRIVATE Qt6::Widgets Qt6::Test)
     add_test(NAME desktop-brushes-regression COMMAND InkMateBrushesRegression)
     set_tests_properties(desktop-brushes-regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
@@ -115,13 +115,21 @@ if(BUILD_TESTING)
     add_test(NAME desktop-shortcuts-regression COMMAND InkMateShortcutsRegression)
     set_tests_properties(desktop-shortcuts-regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
-    add_executable(InkMatePdfRegression tests/pdfdocument.cpp paper.cpp brush.cpp pdfdocument.cpp pdfexport.cpp privatepython.cpp)
+    add_executable(InkMatePdfRegression tests/pdfdocument.cpp paper.cpp annotation.cpp brush.cpp pdfdocument.cpp pdfexport.cpp privatepython.cpp)
     set_target_properties(InkMatePdfRegression PROPERTIES AUTOMOC ON)
     target_link_libraries(InkMatePdfRegression PRIVATE Qt6::Widgets Qt6::PrintSupport Qt6::Test)
     target_compile_definitions(InkMatePdfRegression PRIVATE OCR_PYTHON="${INKMATE_OCR_PYTHON}")
     qt_add_resources(InkMatePdfRegression pdf_worker PREFIX "/inkmate" FILES pdf_worker.py)
     add_test(NAME desktop-pdf-regression COMMAND InkMatePdfRegression)
     set_tests_properties(desktop-pdf-regression PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+    add_executable(InkMateNotebookV3Test tests/notebook_v3.cpp recovery.cpp paper.cpp annotation.cpp brush.cpp pdfdocument.cpp pdfexport.cpp privatepython.cpp)
+    set_target_properties(InkMateNotebookV3Test PROPERTIES AUTOMOC ON)
+    target_link_libraries(InkMateNotebookV3Test PRIVATE Qt6::Widgets Qt6::PrintSupport Qt6::Test)
+    target_compile_definitions(InkMateNotebookV3Test PRIVATE INKMATE_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/../.." OCR_PYTHON="${INKMATE_OCR_PYTHON}")
+    qt_add_resources(InkMateNotebookV3Test pdf_worker PREFIX "/inkmate" FILES pdf_worker.py)
+    add_test(NAME desktop-notebook-v3 COMMAND InkMateNotebookV3Test)
+    set_tests_properties(desktop-notebook-v3 PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
     add_executable(InkMatePdfUiRegression tests/pdf_import_ui.cpp ${INKMATE_DESK_SOURCES})
     target_link_libraries(InkMatePdfUiRegression PRIVATE Qt6::Widgets Qt6::Network Qt6::PrintSupport Qt6::Test InkMateBuildMetadata)

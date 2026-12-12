@@ -3,6 +3,7 @@
 #include <functional>
 #include <optional>
 #include "brush.h"
+#include "annotation.h"
 
 enum class Tool { Pen, Marker, Eraser, Lasso };
 
@@ -42,6 +43,7 @@ struct Notebook {
     QString title = "独立笔记";
     QByteArray embeddedPdf;
     QList<NotebookPage> pages;
+    QList<Annotation> annotations;
     static Notebook create();
     QJsonObject toJson() const;
     static std::optional<Notebook> fromJson(const QJsonObject &object, QString *error = nullptr);

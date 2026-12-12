@@ -181,8 +181,20 @@ static int childMain(QApplication &app, const QStringList &args) {
             return result;
         };
         writeStroke(pages().first(), .21, .22);
+        auto *first = pages().first();
+        first->selection = {first->strokes.first().id};
+        first->selected();
+        desk.findChild<QPushButton *>("ask")->click();
+        auto *input = desk.findChild<QWidget *>("thread")->findChild<QLineEdit *>();
+        for (const auto &question : {"Which sign?", "Why?"}) {
+            input->setText(question);
+            QTest::keyClick(input, Qt::Key_Return);
+        }
         clickAction(desk, "添加下一页");
         writeStroke(pages().last(), .31, .35);
+        auto *second = pages().last();
+        second->selection = {second->strokes.first().id};
+        second->selected(); // A margin note without a follow-up is still saved.
         if (args.at(1) == "--writer" && !saveThroughUi(desk, args.at(2))) return 21;
         if (!configureGridThroughUi(desk)) return 26;
         // Keep generating UI events on page two. The bounded checkpoint timer must fire.
@@ -319,12 +331,20 @@ int main(int argc, char **argv) {
     auto savedNotebook = Notebook::fromJson(savedDocument.object());
     check(savedParse.error == QJsonParseError::NoError && savedNotebook && savedNotebook->pages.size() == 2,
           "atomic interrupted save leaves the prior portable notebook readable");
+    check(savedDocument.object()["version"].toInt() == 3 && savedNotebook->annotations.size() == 2 &&
+          savedNotebook->annotations.last().pageId == savedNotebook->pages[1].id &&
+          !savedNotebook->annotations.last().hint.isEmpty() && savedNotebook->annotations.last().messages.isEmpty() &&
+          savedNotebook->annotations.first().messages.size() == 4 &&
+          savedNotebook->annotations.first().messages[2].text == "Why?",
+          "two questions and replies are saved through the desktop discussion UI");
     const auto confirmedCheckpoints = isolated.pending();
     Notebook checkpointAfterInterruption;
     check(confirmedCheckpoints.size() == 1 && isolated.read(confirmedCheckpoints.first(), &checkpointAfterInterruption) &&
           checkpointAfterInterruption.pages.size() == 3 && !checkpointAfterInterruption.pages[2].strokes.isEmpty(),
           "independent last recovery checkpoint remains readable after interrupted save");
 
+    check(checkpointAfterInterruption.toJson()["annotations"] == savedDocument.object()["annotations"],
+          "crashed writer retains the same discussion and anchor in its checkpoint");
     QProcess recovery;
     recovery.setProcessChannelMode(QProcess::MergedChannels);
     recovery.setProcessEnvironment(env);
@@ -390,6 +410,10 @@ int main(int argc, char **argv) {
           unsavedRecovery.exitCode() == 0 && QFileInfo::exists(recoveredUnsavedPath),
           "unsaved notebook remains editable and can be saved through the normal UI after recovery");
 
+    QFile recoveredFile(recoveredUnsavedPath);
+    check(recoveredFile.open(QIODevice::ReadOnly) && unsavedSnapshot.annotations.size() == 2 &&
+          QJsonDocument::fromJson(recoveredFile.readAll()).object()["annotations"] == unsavedSnapshot.toJson()["annotations"],
+          "saving a recovered untitled notebook preserves its original discussion");
     QProcess discard;
     discard.setProcessChannelMode(QProcess::MergedChannels);
     discard.setProcessEnvironment(env);

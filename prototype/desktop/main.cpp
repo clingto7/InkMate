@@ -61,7 +61,6 @@ class Desk : public QMainWindow {
     QLineEdit *question = new QLineEdit;
     QAction *undoAction;
     QAction *redoAction;
-    QMap<QString, QStringList> threads;
     QToolBar *tools = new QToolBar("写画工具",this);
     BrushPanel *brushes = nullptr;
     QLabel *toolStatus = nullptr;
@@ -334,7 +333,7 @@ class Desk : public QMainWindow {
                 paper->pageMillimeters=page.millimeters; paper->paperStyle=page.paper; paper->gridSpacing=page.gridSpacing;
                 paper->ruledSpacing=page.ruledSpacing; paper->ruledWidth=page.ruledWidth; paper->ruledLength=page.ruledLength;
                 paper->sourcePagePng=page.sourcePagePng; paper->sourcePageCacheKey=page.sourcePageCacheKey;
-                paper->setStrokes(page.strokes); paper->setDisplaySize({900,760}); pagesLayout->addWidget(paper);
+                paper->selection.clear(); paper->setStrokes(page.strokes); paper->setDisplaySize({900,760}); pagesLayout->addWidget(paper);
             } else addPageWidget(page);
         }
         loadingDocument=false; dirty=recovered;
@@ -473,14 +472,7 @@ class Desk : public QMainWindow {
         canvas->paletteRequested=paper->paletteRequested;
         canvas->installEventFilter(this);
         canvas->setFocusPolicy(Qt::StrongFocus);
-        canvas->selected=[this,canvas]{
-            if(canvas!=activePaper) return;
-            discussion->hide(); question->clear();
-            const auto image=canvas->strokeImage(canvas->selection);
-            if(!image.isNull()) crop->setPixmap(QPixmap::fromImage(image).scaled(220,70,Qt::KeepAspectRatio,Qt::SmoothTransformation));
-            if(canvas->selection.isEmpty()) note->hide();
-            else {hint->setText("试着用一句话说说，圈出的这一处表达了什么？");note->show();positionNote();}
-        };
+        canvas->selected=[this,canvas]{ selectionChanged(canvas); };
         return canvas;
     }
     void followViewportPage() {
@@ -635,10 +627,46 @@ protected:
         if (!context->error().isEmpty()) status->setText(status->text()+"     ·     "+context->error());
         undoAction->setEnabled(activePaper->canUndo()); redoAction->setEnabled(activePaper->canRedo());
     }
+    Annotation *selectedAnnotation(bool create = false) {
+        auto ids = activePaper->selection;
+        if (ids.isEmpty()) return nullptr;
+        std::sort(ids.begin(), ids.end());
+        const auto hash = Annotation::geometryHash(activePaper->strokes, ids);
+        if (hash.isEmpty()) return nullptr;
+        for (auto &a : notebook.annotations)
+            if (a.pageId == pageId && a.strokeIds == ids && a.anchorHash == hash && !a.stale)
+                return &a;
+        if (!create) return nullptr;
+        Annotation a;
+        a.anchorId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+        a.pageId = pageId;
+        a.strokeIds = ids;
+        a.anchorHash = hash;
+        a.hint = prompt();
+        notebook.annotations.append(a);
+        scheduleCheckpoint();
+        return &notebook.annotations.last();
+    }
+    void selectionChanged(Paper *canvas) {
+        if (canvas != activePaper) return;
+        discussion->hide();
+        question->clear();
+        if (canvas->selection.isEmpty()) { note->hide(); return; }
+        const auto image = canvas->strokeImage(canvas->selection);
+        if (!image.isNull())
+            crop->setPixmap(QPixmap::fromImage(image).scaled(220,70,Qt::KeepAspectRatio,Qt::SmoothTransformation));
+        const auto *a = selectedAnnotation(true);
+        hint->setText(a ? a->hint : prompt());
+        note->show();
+        positionNote();
+    }
     void updateThread() {
-        QStringList selectedIds; for(int id:activePaper->selection) selectedIds.append(QString::number(id));
-        auto messages = threads.value(pageId+":"+selectedIds.join(","));
-        messages.prepend("墨伴（演示）\n"+prompt());
+        const auto *a = selectedAnnotation();
+        QStringList messages{"墨伴（演示）\n" + (a ? a->hint : prompt())};
+        if (a) {
+            for (const auto &msg : a->messages)
+                messages.append((msg.role == "learner" ? "我\n" : "墨伴（预置回复）\n") + msg.text);
+        }
         history->setPlainText(messages.join("\n\n"));
         history->moveCursor(QTextCursor::End);
     }
@@ -931,7 +959,7 @@ public:
         note->setObjectName("note"); note->setFixedWidth(150);
         auto margin=new QVBoxLayout(note);
         margin->addWidget(new QLabel("页边批注 · 演示"));
-        hint->setWordWrap(true); margin->addWidget(hint);
+        hint->setTextFormat(Qt::PlainText); hint->setWordWrap(true); margin->addWidget(hint);
         auto ask=new QPushButton("问墨伴"); ask->setObjectName("ask"); margin->addWidget(ask);
         connect(ask,&QPushButton::clicked,this,[this]{showThread();}); note->hide();
 
@@ -946,10 +974,15 @@ public:
         auto submit=[this]{
             QString text=question->text().trimmed();
             if (text.isEmpty() || activePaper->selection.isEmpty()) return;
-            QStringList selectedIds; for(int id:activePaper->selection) selectedIds.append(QString::number(id));
-            auto &thread=threads[pageId+":"+selectedIds.join(",")];
-            thread.append("我\n"+text);
-            thread.append("墨伴（预置回复）\n可以在下一行写出你的想法，再圈出来一起看。");
+            auto *a = selectedAnnotation(true);
+            if (!a) return;
+            auto append = [a](const QString &role, const QString &body) {
+                a->messages.append({QUuid::createUuid().toString(QUuid::WithoutBraces), role, body,
+                                    QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs), "desktop"});
+            };
+            append("learner", text);
+            append("tutor", "可以在下一行写出你的想法，再圈出来一起看。");
+            scheduleCheckpoint();
             question->clear(); updateThread();
         };
         connect(send,&QPushButton::clicked,this,submit); connect(question,&QLineEdit::returnPressed,this,submit);
@@ -959,15 +992,7 @@ public:
         paper->changed=[this]{capturePage(); if(activePaper==paper) refresh();};
         paper->inkChanged=[this]{scheduleCheckpoint(); context->inkChanged();};
         context->statusChanged=[this]{refresh();};
-        paper->selected=[this]{
-            if(activePaper!=paper) return;
-            discussion->hide(); question->clear();
-            const auto image = paper->strokeImage(paper->selection);
-            if (!image.isNull())
-                crop->setPixmap(QPixmap::fromImage(image).scaled(220,70,Qt::KeepAspectRatio,Qt::SmoothTransformation));
-            if (paper->selection.isEmpty()) note->hide();
-            else {hint->setText(prompt()); note->show(); positionNote();}
-        };
+        paper->selected=[this]{ selectionChanged(paper); };
         paper->installEventFilter(this);
         paper->setFocusPolicy(Qt::StrongFocus);
         pagesView->setFocusPolicy(Qt::StrongFocus);

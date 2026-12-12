@@ -45,17 +45,19 @@ QJsonObject Notebook::toJson() const {
     }
     const QByteArray pdfHash = embeddedPdf.isEmpty() ? QByteArray() :
         QCryptographicHash::hash(embeddedPdf, QCryptographicHash::Sha256).toHex();
-    return {{"format","inkmate-notebook"},{"version",2},{"id",id},{"title",title},
+    QJsonArray notes;
+    for (const auto &annotation : annotations) notes.append(annotation.toJson());
+    return {{"format","inkmate-notebook"},{"version",3},{"annotations",notes},{"id",id},{"title",title},
         {"sourcePdfBase64",QString::fromLatin1(embeddedPdf.toBase64())},
         {"sourcePdfSha256",QString::fromLatin1(pdfHash)},{"pages",pageArray}};
 }
 std::optional<Notebook> Notebook::fromJson(const QJsonObject &o, QString *error) {
     auto fail = [&](QString message)->std::optional<Notebook>{ if(error)*error=message; return {}; };
     const int version = o.value("version").toInt();
-    if (o.value("format").toString()!="inkmate-notebook" || (version!=1 && version!=2))
+    if (o.value("format").toString()!="inkmate-notebook" || (version < 1 || version > 3))
         return fail("Unsupported notebook format or version");
     Notebook n; n.id=o.value("id").toString(); n.title=o.value("title").toString();
-    if (version == 2) {
+    if (version >= 2) {
         const auto encoded = o.value("sourcePdfBase64").toString().toLatin1();
         n.embeddedPdf = QByteArray::fromBase64(encoded, QByteArray::AbortOnBase64DecodingErrors);
         if (!encoded.isEmpty() && n.embeddedPdf.isEmpty()) return fail("Invalid embedded PDF data");
@@ -73,7 +75,7 @@ std::optional<Notebook> Notebook::fromJson(const QJsonObject &o, QString *error)
         page.ruledSpacing=p.value("ruledSpacingMm").toDouble(page.gridSpacing);
         page.ruledWidth=p.value("ruledLineWidthMm").toDouble(.3);
         page.ruledLength=p.value("ruledLengthMm").toDouble(page.millimeters.width());
-        page.sourcePdfPage = version == 2 ? p.value("sourcePdfPage").toInt(-1) : -1;
+        page.sourcePdfPage = version >= 2 ? p.value("sourcePdfPage").toInt(-1) : -1;
         if(page.id.isEmpty() || ids.contains(page.id) || page.millimeters.width()<=0 || page.millimeters.height()<=0 ||
            (page.paper!="blank" && page.paper!="ruled" && page.paper!="grid") || page.sourcePdfPage < -1 ||
            page.gridSpacing<=0 || page.ruledSpacing<=0 || page.ruledWidth<=0 || page.ruledLength<=0 ||
@@ -95,6 +97,25 @@ std::optional<Notebook> Notebook::fromJson(const QJsonObject &o, QString *error)
             if(!stroke.samples.isEmpty()) page.strokes.append(stroke);
         }
         n.pages.append(page);
+    }
+    if (version == 3 && o.contains("annotations")) {
+        if (!o["annotations"].isArray()) return fail("Invalid notebook annotations");
+        QSet<QString> anchors;
+        QHash<QString, QSet<int>> ink;
+        for (const auto &page : std::as_const(n.pages)) {
+            auto &pageIds = ink[page.id];
+            for (const auto &stroke : page.strokes) pageIds.insert(stroke.id);
+        }
+        for (const auto value : o["annotations"].toArray()) {
+            auto a = Annotation::fromJson(value.toObject());
+            if (!a || !ids.contains(a->pageId) || anchors.contains(a->anchorId))
+                return fail(QString("Invalid annotation at index %1").arg(n.annotations.size()));
+            anchors.insert(a->anchorId);
+            // Erasure must not make an otherwise valid discussion unreadable.
+            for (int strokeId : a->strokeIds)
+                if (!ink[a->pageId].contains(strokeId)) a->stale = true;
+            n.annotations.append(*a);
+        }
     }
     return n;
 }
