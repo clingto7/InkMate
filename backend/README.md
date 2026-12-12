@@ -37,7 +37,21 @@ uv run uvicorn app.main:app --host 127.0.0.1 --port 8787
 ```sh
 cd backend
 INKMATE_LLM_PROVIDER=glm \
-INKMATE_LLM_MODEL=glm-4.5v \
+INKMATE_LLM_MODEL=glm-4v-flash \
 INKMATE_LLM_API_KEY="your-glm-key" \
 uv run uvicorn app.main:app --host 127.0.0.1 --port 8787
 ```
+
+## 运行时 LLM 供应商配置（参考 Voxt 模式）
+
+无需每次重设环境变量，直接启动：
+
+```sh
+cd backend
+uv run uvicorn app.main:app --host 127.0.0.1 --port 8787
+```
+
+- 供应商预设、API Key、默认/备选切换与故障转移保存在 gitignored 的 `backend/.data/providers.json`（权限 `0600`）。
+- 桌面端可通过「工具 / 笔记 → 模型与供应商…」可视化测试连接、切换当前模型或配置备选故障转移。
+- HTTP 接口：`GET /api/v1/providers`、`PUT /api/v1/providers/{id}`、`PUT /api/v1/providers/active`、`POST /api/v1/providers/test`。
+- 若显式传入环境变量 `INKMATE_LLM_PROVIDER`，环境变量优先于已保存的默认选择，同时自动继承本机已保存的对应 API Key。

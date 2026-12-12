@@ -4,13 +4,27 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from dataclasses import dataclass
 from typing import Any, Protocol
 
 import httpx
 
 from .config import Settings
-from .schemas import LectureRef, TutorDiscussRequest, TutorMarginNoteRequest, VerificationInfo
+from .providers import (
+    ProviderStore,
+    ResolvedProvider,
+    clean_key,
+    lookup_preset,
+    validate_base_url,
+)
+from .schemas import (
+    LectureRef,
+    ProviderTestResponse,
+    TutorDiscussRequest,
+    TutorMarginNoteRequest,
+    VerificationInfo,
+)
 from .verifier import VerificationOutcome, verify_derivation_step
 
 _SYSTEM_PROMPT = (
@@ -249,9 +263,11 @@ class OpenAICompatibleTutorClient:
         self,
         settings: Settings,
         http_client: httpx.AsyncClient | None = None,
+        extra_body: dict[str, Any] | None = None,
     ) -> None:
         self._settings = settings
         self._http_client = http_client
+        self._extra_body = dict(extra_body) if extra_body else {}
 
     async def _call(
         self,
@@ -262,7 +278,7 @@ class OpenAICompatibleTutorClient:
     ) -> TutorModelOutput:
         effective = _effective_text(req)
         pre_verification = verify_derivation_step(effective, knowledge_card)
-        if not self._settings.api_key or not self._settings.base_url:
+        if (not self._settings.api_key and self._settings.provider not in {"ollama", "custom", "mock"}) or not self._settings.base_url:
             return TutorModelOutput(
                 tentative_text=effective,
                 hint="后端未配置有效模型密钥，已保留本地暂定转写，请补充配置或稍后重试。",
@@ -280,15 +296,17 @@ class OpenAICompatibleTutorClient:
             question=question,
             verification=pre_verification,
         )
-        payload = {
+        payload: dict[str, Any] = {
             "model": self._settings.model,
             "messages": messages,
             "temperature": 0.2,
         }
-        headers = {
-            "Authorization": f"Bearer {self._settings.api_key}",
-            "Content-Type": "application/json",
-        }
+        for key, value in self._extra_body.items():
+            if key not in {"model", "messages"}:
+                payload[key] = value
+        headers = {"Content-Type": "application/json"}
+        if self._settings.api_key:
+            headers["Authorization"] = f"Bearer {self._settings.api_key}"
         url = f"{self._settings.base_url}/chat/completions"
 
         try:
@@ -364,6 +382,193 @@ class OpenAICompatibleTutorClient:
         knowledge_card: dict[str, Any] | None,
     ) -> TutorModelOutput:
         return await self._call(req, refs, knowledge_card, question=req.question)
+
+
+class DynamicTutorClient:
+    """Resolves active provider setup per request with Voxt-style failover."""
+
+    def __init__(
+        self,
+        provider_store: ProviderStore,
+        http_client: httpx.AsyncClient | None = None,
+    ) -> None:
+        self._store = provider_store
+        self._http_client = http_client
+        self._mock = MockTutorClient()
+
+    def _build_client(self, resolved: ResolvedProvider) -> TutorClient:
+        if resolved.provider_id == "mock":
+            return self._mock
+        temp_settings = Settings(
+            provider=resolved.provider_id,  # type: ignore[arg-type]
+            base_url=resolved.base_url,
+            api_key=resolved.api_key,
+            model=resolved.model,
+            timeout_seconds=resolved.timeout_seconds,
+            knowledge_dir=self._store._data_dir,
+            data_dir=self._store._data_dir,
+        )
+        return OpenAICompatibleTutorClient(
+            settings=temp_settings,
+            http_client=self._http_client,
+            extra_body=resolved.extra_body,
+        )
+
+    async def _run_with_failover(self, call_fn_name: str, *args: Any, **kwargs: Any) -> TutorModelOutput:
+        candidates = self._store.candidate_ids()
+        first_resolved = self._store.resolve_runtime(candidates[0] if candidates else None)
+        if not first_resolved.missing:
+            first_client = self._build_client(first_resolved)
+            first_out = await getattr(first_client, call_fn_name)(*args, **kwargs)
+            if not first_out.degraded:
+                return first_out
+        else:
+            first_out = await self._build_client(first_resolved).__getattribute__(call_fn_name)(*args, **kwargs)
+
+        for backup_id in candidates[1:]:
+            resolved = self._store.resolve_runtime(backup_id)
+            if resolved.missing:
+                continue
+            backup_client = self._build_client(resolved)
+            backup_out = await getattr(backup_client, call_fn_name)(*args, **kwargs)
+            if not backup_out.degraded:
+                note = f"{backup_out.notes};failover:{first_resolved.provider_id}->{backup_id}".strip(";")
+                backup_out.notes = note
+                return backup_out
+        return first_out
+
+    async def generate_margin_note(
+        self,
+        req: TutorMarginNoteRequest,
+        refs: list[LectureRef],
+        knowledge_card: dict[str, Any] | None,
+    ) -> TutorModelOutput:
+        return await self._run_with_failover("generate_margin_note", req, refs=refs, knowledge_card=knowledge_card)
+
+    async def generate_discussion(
+        self,
+        req: TutorDiscussRequest,
+        refs: list[LectureRef],
+        knowledge_card: dict[str, Any] | None,
+    ) -> TutorModelOutput:
+        return await self._run_with_failover("generate_discussion", req, refs=refs, knowledge_card=knowledge_card)
+
+
+async def test_provider_connection(
+    provider_store: ProviderStore,
+    provider_id: str,
+    *,
+    base_url: str | None = None,
+    model: str | None = None,
+    api_key: str | None = None,
+    thinking: str | None = None,
+    http_client: httpx.AsyncClient | None = None,
+) -> ProviderTestResponse:
+    """Run a quick Voxt-style connection test against a provider without touching persisted state."""
+    pid = provider_id.strip().lower()
+    preset = lookup_preset(pid)
+    if preset is None:
+        return ProviderTestResponse(ok=False, providerId=pid, model="", message=f"未知供应商: {provider_id}")
+
+    if pid == "mock":
+        return ProviderTestResponse(
+            ok=True,
+            providerId="mock",
+            model=model or "mock-tutor-v1",
+            latencyMs=1,
+            message="本地 Mock 通道就绪",
+            availableModels=["mock-tutor-v1"],
+        )
+
+    saved = provider_store.resolve_runtime(pid)
+    resolved_url = (base_url.strip().rstrip("/") if base_url is not None and base_url.strip() else saved.base_url)
+    resolved_model = (model.strip() if model is not None and model.strip() else saved.model)
+    cleaned_chars = 0
+    if api_key is not None and api_key.strip() != "":
+        resolved_key, cleaned_chars = clean_key(api_key)
+    else:
+        resolved_key = saved.api_key
+
+    if not resolved_url:
+        return ProviderTestResponse(ok=False, providerId=pid, model=resolved_model, message="请填写接口地址")
+    if not validate_base_url(resolved_url):
+        return ProviderTestResponse(ok=False, providerId=pid, model=resolved_model, message="地址无效：远端必须使用 HTTPS")
+    if not resolved_model:
+        return ProviderTestResponse(ok=False, providerId=pid, model="", message="请填写或选择一个模型")
+    if not resolved_key and not preset.key_optional:
+        return ProviderTestResponse(ok=False, providerId=pid, model=resolved_model, message="请先粘贴该服务的 API Key")
+
+    extra_body: dict[str, Any] = {}
+    chosen_thinking = (thinking or "off").strip().lower()
+    if chosen_thinking == "off" and preset.thinking_off_body:
+        extra_body.update(preset.thinking_off_body)
+
+    headers = {"Content-Type": "application/json"}
+    if resolved_key:
+        headers["Authorization"] = f"Bearer {resolved_key}"
+
+    payload: dict[str, Any] = {
+        "model": resolved_model,
+        "max_tokens": 16,
+        "messages": [{"role": "user", "content": "Reply OK only."}],
+    }
+    payload.update(extra_body)
+
+    t0 = time.monotonic()
+    available_models: list[str] = []
+    try:
+        async def _execute(client: httpx.AsyncClient) -> httpx.Response:
+            nonlocal available_models
+            chat_resp = await client.post(f"{resolved_url}/chat/completions", json=payload, headers=headers)
+            try:
+                models_resp = await client.get(f"{resolved_url}/models", headers=headers)
+                if models_resp.status_code == 200:
+                    data = models_resp.json().get("data", [])
+                    if isinstance(data, list):
+                        available_models = [
+                            str(item.get("id")) for item in data if isinstance(item, dict) and item.get("id")
+                        ][:20]
+            except Exception:  # noqa: BLE001
+                pass
+            return chat_resp
+
+        if http_client is not None:
+            resp = await _execute(http_client)
+        else:
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                resp = await _execute(client)
+
+        latency_ms = max(1, int((time.monotonic() - t0) * 1000))
+        if resp.status_code >= 400:
+            detail = resp.text[:160].strip()
+            return ProviderTestResponse(
+                ok=False,
+                providerId=pid,
+                model=resolved_model,
+                latencyMs=latency_ms,
+                message=f"HTTP {resp.status_code}: {detail}",
+                availableModels=available_models,
+                cleanedKeyChars=cleaned_chars,
+            )
+        return ProviderTestResponse(
+            ok=True,
+            providerId=pid,
+            model=resolved_model,
+            latencyMs=latency_ms,
+            message=f"连接正常 · {latency_ms} ms",
+            availableModels=available_models,
+            cleanedKeyChars=cleaned_chars,
+        )
+    except Exception as exc:  # noqa: BLE001
+        latency_ms = max(1, int((time.monotonic() - t0) * 1000))
+        return ProviderTestResponse(
+            ok=False,
+            providerId=pid,
+            model=resolved_model,
+            latencyMs=latency_ms,
+            message=f"连接失败 ({type(exc).__name__}): {exc}",
+            cleanedKeyChars=cleaned_chars,
+        )
 
 
 def create_tutor_client(

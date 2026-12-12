@@ -9,15 +9,21 @@ from fastapi import FastAPI, HTTPException
 
 from .config import Settings
 from .lecture_store import LectureStore
-from .llm_client import TutorClient, create_tutor_client, to_verification
+from .llm_client import DynamicTutorClient, TutorClient, test_provider_connection, to_verification
+from .providers import ProviderStore
 from .session_store import SessionStore, utc_now_iso
 from .verifier import verify_derivation_step
 from .schemas import (
+    ActiveProviderRequest,
     DiscussionMessageInput,
     HealthResponse,
     LectureIndexRequest,
     LectureRef,
     LectureStatusResponse,
+    ProvidersSnapshot,
+    ProviderTestRequest,
+    ProviderTestResponse,
+    ProviderUpdateRequest,
     SessionActionRequest,
     SessionPairRequest,
     SessionPairResponse,
@@ -53,24 +59,76 @@ def create_app(
     http_client: httpx.AsyncClient | None = None,
 ) -> FastAPI:
     resolved_settings = settings or Settings.from_env()
+    respect_persisted = settings is None and not resolved_settings.explicit_provider
+    provider_store = ProviderStore(
+        data_dir=resolved_settings.data_dir,
+        initial_settings=resolved_settings,
+        respect_persisted=respect_persisted,
+    )
     store = LectureStore(
         knowledge_dir=resolved_settings.knowledge_dir,
         data_dir=resolved_settings.data_dir,
     )
     sessions = SessionStore(data_dir=resolved_settings.data_dir)
-    client = tutor_client or create_tutor_client(resolved_settings, http_client=http_client)
+    client: TutorClient = tutor_client or DynamicTutorClient(provider_store, http_client=http_client)
 
     app = FastAPI(title="InkMate Phase 3 Backend", version="0.1.0")
     app.state.settings = resolved_settings
+    app.state.provider_store = provider_store
     app.state.lecture_store = store
     app.state.session_store = sessions
     app.state.tutor_client = client
 
     @app.get("/health", response_model=HealthResponse)
     async def health() -> HealthResponse:
+        active = provider_store.resolve_runtime()
         return HealthResponse(
-            provider=resolved_settings.provider,
-            model=resolved_settings.model,
+            provider=active.provider_id,
+            model=active.model,
+        )
+
+    @app.get("/api/v1/providers", response_model=ProvidersSnapshot)
+    async def list_providers() -> ProvidersSnapshot:
+        return ProvidersSnapshot(**provider_store.snapshot_dict())
+
+    @app.put("/api/v1/providers/active", response_model=ProvidersSnapshot)
+    async def set_active_provider(body: ActiveProviderRequest) -> ProvidersSnapshot:
+        try:
+            snap = provider_store.set_active(body.activeProvider, fallback_order=body.fallbackOrder)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return ProvidersSnapshot(**snap)
+
+    @app.put("/api/v1/providers/{provider_id}", response_model=ProvidersSnapshot)
+    async def update_provider(provider_id: str, body: ProviderUpdateRequest) -> ProvidersSnapshot:
+        try:
+            snap = provider_store.upsert_setup(
+                provider_id,
+                base_url=body.baseUrl,
+                model=body.model,
+                api_key=body.apiKey,
+                clear_key=body.clearKey,
+                thinking=body.thinking,
+                extra_body=body.extraBody,
+                activate=body.activate,
+                fallback_order=body.fallbackOrder,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return ProvidersSnapshot(**snap)
+
+    @app.post("/api/v1/providers/test", response_model=ProviderTestResponse)
+    async def probe_provider(body: ProviderTestRequest) -> ProviderTestResponse:
+        return await test_provider_connection(
+            provider_store,
+            body.providerId,
+            base_url=body.baseUrl,
+            model=body.model,
+            api_key=body.apiKey,
+            thinking=body.thinking,
+            http_client=http_client,
         )
 
     @app.get("/api/v1/lectures/{pdf_sha256}", response_model=LectureStatusResponse)

@@ -11,7 +11,12 @@ ProviderName = Literal["deepseek", "glm", "custom", "mock"]
 
 _PROVIDER_DEFAULTS: dict[str, tuple[str, str]] = {
     "deepseek": ("https://api.deepseek.com/v1", "deepseek-flash"),
-    "glm": ("https://open.bigmodel.cn/api/paas/v4", "glm-4.5v"),
+    "glm": ("https://open.bigmodel.cn/api/paas/v4", "glm-4v-flash"),
+    "openai": ("https://api.openai.com/v1", "gpt-4.1-mini"),
+    "gemini": ("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash"),
+    "openrouter": ("https://openrouter.ai/api/v1", "openai/gpt-4.1-mini"),
+    "dashscope": ("https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-vl-plus"),
+    "ollama": ("http://localhost:11434/v1", "qwen2.5vl"),
     "custom": ("https://api.openai.com/v1", "gpt-4o-mini"),
     "mock": ("", "mock-tutor-v1"),
 }
@@ -30,9 +35,13 @@ class Settings:
     timeout_seconds: float
     knowledge_dir: Path
     data_dir: Path
+    explicit_provider: bool = False
 
     @classmethod
     def from_env(cls) -> "Settings":
+        explicit_provider = "INKMATE_LLM_PROVIDER" in os.environ and bool(
+            os.getenv("INKMATE_LLM_PROVIDER", "").strip()
+        )
         raw_provider = os.getenv("INKMATE_LLM_PROVIDER", "mock").strip().lower()
         provider: ProviderName = (
             raw_provider if raw_provider in _PROVIDER_DEFAULTS else "custom"
@@ -56,4 +65,5 @@ class Settings:
             timeout_seconds=timeout_seconds,
             knowledge_dir=knowledge_dir,
             data_dir=data_dir,
+            explicit_provider=explicit_provider,
         )

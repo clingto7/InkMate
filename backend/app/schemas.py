@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 
@@ -151,3 +151,63 @@ class SessionActionRequest(BaseModel):
     source: Literal["desktop", "android"] = "android"
     correctedText: str | None = None
     question: str | None = None
+
+
+class ProviderView(BaseModel):
+    id: str
+    name: str
+    baseUrl: str = ""
+    defaultBaseUrl: str = ""
+    model: str = ""
+    defaultModel: str = ""
+    models: list[str] = Field(default_factory=list)
+    supportsVision: bool = True
+    keyOptional: bool = False
+    hasKey: bool = False
+    keyHint: str = ""
+    thinking: Literal["off", "default", "on"] = "off"
+    extraBody: dict[str, Any] = Field(default_factory=dict)
+    keyUrl: str = ""
+    ready: bool = False
+    missing: str = ""
+    isActive: bool = False
+
+
+class ProvidersSnapshot(BaseModel):
+    activeProvider: str
+    fallbackOrder: list[str] = Field(default_factory=list)
+    providers: list[ProviderView] = Field(default_factory=list)
+
+
+class ProviderUpdateRequest(BaseModel):
+    baseUrl: str | None = None
+    model: str | None = None
+    apiKey: str | None = None
+    clearKey: bool = False
+    thinking: Literal["off", "default", "on"] | None = None
+    extraBody: dict[str, Any] | None = None
+    activate: bool = False
+    fallbackOrder: list[str] | None = None
+
+
+class ActiveProviderRequest(BaseModel):
+    activeProvider: str
+    fallbackOrder: list[str] | None = None
+
+
+class ProviderTestRequest(BaseModel):
+    providerId: str
+    baseUrl: str | None = None
+    model: str | None = None
+    apiKey: str | None = None
+    thinking: Literal["off", "default", "on"] | None = None
+
+
+class ProviderTestResponse(BaseModel):
+    ok: bool
+    providerId: str
+    model: str
+    latencyMs: int = 0
+    message: str = ""
+    availableModels: list[str] = Field(default_factory=list)
+    cleanedKeyChars: int = 0

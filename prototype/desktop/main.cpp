@@ -4,6 +4,7 @@
 #include "livecontext.h"
 #include "recovery.h"
 #include "paperdialog.h"
+#include "providerdialog.h"
 #include "tutor.h"
 #include <QFileDialog>
 #include <QCryptographicHash>
@@ -755,6 +756,16 @@ protected:
         if (const auto *a=currentAnchor()) displayAnchor(*a);
         notice(url.isEmpty() ? "已切换离线模式" : "后端地址已保存，待发送内容请手动重试");
     }
+    void configureProviders() {
+        auto url = TutorScheduler::backend();
+        if (url.isEmpty()) {
+            configureBackend();
+            url = TutorScheduler::backend();
+            if (url.isEmpty()) return;
+        }
+        ProviderDialog dialog(url, this);
+        dialog.exec();
+    }
     void restoreAnchor() {
         if (!visibleAnchors.contains(pageId))
             for (const auto &a : std::as_const(notebook.annotations))
@@ -1113,6 +1124,10 @@ public:
         backendAction->setObjectName("configureBackend");
         documentMenu->addAction(backendAction);
         connect(backendAction,&QAction::triggered,this,&Desk::configureBackend);
+        auto *providerAction=toolsMenu->addAction("模型与供应商…");
+        providerAction->setObjectName("configureProviders");
+        documentMenu->addAction(providerAction);
+        connect(providerAction,&QAction::triggered,this,&Desk::configureProviders);
         setupTrial(documentMenu);
         auto *anchors = toolsMenu->addMenu("本页批注");
         connect(anchors, &QMenu::aboutToShow, this, [this,anchors]{
