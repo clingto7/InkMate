@@ -1,6 +1,6 @@
 # 墨伴桌面原型
 
-在本机用 Qt 6 构建并运行 `./run.command`。OCR 进程使用 RapidOCR 和 ONNX Runtime；PDF 导入与渲染使用随桌面私有 Python 运行时提供的 `pypdfium2==5.15.2`。可用 `uv venv --python 3.11 .venv` 和 `uv pip install --python .venv rapidocr==3.10.1 onnxruntime==1.32.0 pypdfium2==5.15.2` 准备独立环境。配置 CMake 时传入 `-DINKMATE_OCR_PYTHON=/absolute/path/to/python`，或启动应用时设置同名环境变量。
+试写时双击 `run.command` 打开[已安装的试用版](../../README.md#打开当前试用版)。开发时用 `./run.command --dev` 从当前检出构建并运行。OCR 进程使用 RapidOCR 和 ONNX Runtime；PDF 导入与渲染使用随桌面私有 Python 运行时提供的 `pypdfium2==5.15.2`。可用 `uv venv --python 3.11 .venv` 和 `uv pip install --python .venv rapidocr==3.10.1 onnxruntime==1.32.0 pypdfium2==5.15.2` 准备独立环境。配置 CMake 时传入 `-DINKMATE_OCR_PYTHON=/absolute/path/to/python`，或启动应用时设置同名环境变量。
 
 ## 图标候选资源
 
