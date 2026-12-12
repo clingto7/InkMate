@@ -114,19 +114,61 @@ int main(int argc, char **argv) {
         verify(menu && menu->isVisible(),"F4 opens the notebook menu");
         QTest::keyClick(menu,Qt::Key_Escape);
         verify(!menu->isVisible(),"Escape dismisses the notebook menu");
-        action(desk,"打开笔记菜单")->trigger();
-        QAction *append=action(desk,"添加下一页");
-        const auto tip=menu->actionGeometry(append).center();
+        verify(menu->actions().contains(settingsAction) && menu->actions().contains(action(desk,"默认文件夹…")),
+               "the pen menu exposes both settings from the Tools menu");
         QPointingDevice pen("test pen",45,QInputDevice::DeviceType::Stylus,QPointingDevice::PointerType::Pen,
                             QInputDevice::Capability::Position,1,2);
-        for (auto type : {QEvent::TabletPress,QEvent::TabletRelease}) {
-            QTabletEvent tap(type,&pen,tip,menu->mapToGlobal(tip),.4,0,0,0,0,0,{},Qt::LeftButton,
-                             type==QEvent::TabletPress ? Qt::LeftButton : Qt::NoButton);
-            QApplication::sendEvent(menu,&tap);
-        }
+        auto selectWithPen = [&](const QString &label) {
+            action(desk,"打开笔记菜单")->trigger();
+            const auto tip=menu->actionGeometry(action(desk,label)).center();
+            for (auto type : {QEvent::TabletPress,QEvent::TabletRelease}) {
+                QTabletEvent tap(type,&pen,tip,menu->mapToGlobal(tip),.4,0,0,0,0,0,{},Qt::LeftButton,
+                                 type==QEvent::TabletPress ? Qt::LeftButton : Qt::NoButton);
+                QApplication::sendEvent(menu,&tap);
+            }
+            app.processEvents();
+        };
+        selectWithPen("添加下一页");
         verify(!menu->isVisible(),"a pen tip selects the notebook action and dismisses the menu");
         verify(desk.findChild<QLabel *>("status")->text().contains("第 3 页 / 3 页"),
                "selecting append with the pen adds the third page");
+        auto *previous = action(desk,"上一页");
+        auto *next = action(desk,"下一页");
+        auto *status = desk.findChild<QLabel *>("status");
+        verify(previous->isEnabled() && !next->isEnabled(),"last page disables forward navigation");
+        selectWithPen("上一页");
+        verify(status->text().contains("第 2 页 / 3 页"),"pen menu goes back without appending a page");
+        selectWithPen("上一页");
+        verify(!previous->isEnabled() && next->isEnabled(),"first page disables backward navigation");
+        QToolButton *forward = nullptr;
+        for (auto *button : desk.findChildren<QToolButton *>())
+            if (button->defaultAction()==next) forward = button;
+        verify(forward && forward->isVisible(),"next page is also available beside the page status");
+        QTest::mouseClick(forward,Qt::LeftButton);
+        app.processEvents();
+        verify(status->text().contains("第 2 页 / 3 页"),"visible page button advances exactly once");
+        selectWithPen("拖动纸面");
+        auto *bar = desk.findChild<QScrollArea *>("pagesScrollArea")->verticalScrollBar();
+        const int before = bar->value();
+        const QPoint origin = secondPage->mapToGlobal(secondPage->rect().center());
+        auto dragEvent = [&](QEvent::Type type, int dy) {
+            const QPoint screen = origin + QPoint(0,dy);
+            QTabletEvent event(type,&pen,secondPage->mapFromGlobal(screen),screen,.4,0,0,0,0,0,{},
+                               type==QEvent::TabletMove ? Qt::NoButton : Qt::LeftButton,
+                               type==QEvent::TabletRelease ? Qt::NoButton : Qt::LeftButton);
+            QApplication::sendEvent(secondPage,&event);
+        };
+        dragEvent(QEvent::TabletPress,0);
+        dragEvent(QEvent::TabletMove,-40);
+        dragEvent(QEvent::TabletMove,-80);
+        dragEvent(QEvent::TabletRelease,-80);
+        verify(bar->value()==before+80 && secondPage->strokes.isEmpty(),
+               "two pen movements scroll by their screen distance without writing");
+        penAction->trigger();
+        dragEvent(QEvent::TabletPress,0);
+        dragEvent(QEvent::TabletMove,-10);
+        dragEvent(QEvent::TabletRelease,-10);
+        verify(secondPage->strokes.size()==1,"selecting a pen restores writing on the first stroke");
     }
 
     {

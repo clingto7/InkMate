@@ -72,6 +72,9 @@ class Desk : public QMainWindow {
     QWidget *pagesContainer = new QWidget;
     QVBoxLayout *pagesLayout = nullptr;
     ViewTransform viewTransform;
+    QAction *dragPaper = nullptr;
+    QAction *previousPage;
+    QAction *nextPage;
     bool spaceDown = false;
     bool panning = false;
     QPoint panPosition;
@@ -168,7 +171,7 @@ class Desk : public QMainWindow {
         if ((press || release) && pointer->button() != Qt::LeftButton) return false;
         const QPointF global = source->mapToGlobal(pointer->position());
         if (press) {
-            if (spaceDown || (sourcePage && sourcePage->inkArea().contains(pointer->position())) ||
+            if (spaceDown || dragPaper->isChecked() || (sourcePage && sourcePage->inkArea().contains(pointer->position())) ||
                 (activePaper->tool != Tool::Pen && activePaper->tool != Tool::Marker) ||
                 (pen && pen->pointerType() == QPointingDevice::PointerType::Eraser)) return false;
             marginDrag = true;
@@ -213,7 +216,7 @@ class Desk : public QMainWindow {
     bool handleViewEvent(QObject *target,QEvent *event) {
         auto *canvas=dynamic_cast<Paper*>(target);
         const bool pageTarget=canvas!=nullptr;
-        if(!pageTarget && target!=pagesView->viewport() && target!=pagesView) return false;
+        if(!pageTarget && target!=pagesView->viewport() && target!=pagesView && target!=pagesContainer) return false;
         if(event->type()==QEvent::KeyPress) {
             auto *key=static_cast<QKeyEvent*>(event);
             if(key->key()==Qt::Key_Space && !key->isAutoRepeat()) { spaceDown=true; return true; }
@@ -245,25 +248,31 @@ class Desk : public QMainWindow {
                 wheel->accept(); return true;
             }
         }
-        if(event->type()==QEvent::MouseButtonPress) {
-            auto *mouse=static_cast<QMouseEvent*>(event);
-            if(spaceDown && mouse->button()==Qt::LeftButton) { panning=true; panPosition=pageTarget?pagesView->viewport()->mapFromGlobal(canvas->mapToGlobal(mouse->position().toPoint())):mouse->position().toPoint(); pagesView->viewport()->setCursor(Qt::ClosedHandCursor); return true; }
+        const auto type = event->type();
+        const bool press = type == QEvent::TabletPress || type == QEvent::MouseButtonPress;
+        const bool move = type == QEvent::TabletMove || type == QEvent::MouseMove;
+        const bool release = type == QEvent::TabletRelease || type == QEvent::MouseButtonRelease;
+        if ((press || move || release) && (spaceDown || dragPaper->isChecked() || panning)) {
+            const auto *pointer = static_cast<QSinglePointEvent *>(event);
+            const QPoint position = pointer->globalPosition().toPoint();
+            if (press && pointer->button() == Qt::LeftButton) {
+                panning = true;
+                panPosition = position;
+            } else if (panning && move) {
+                const QPoint delta = panPosition - position;
+                panPosition = position;
+                auto *horizontal = pagesView->horizontalScrollBar();
+                auto *vertical = pagesView->verticalScrollBar();
+                horizontal->setValue(horizontal->value() + delta.x());
+                vertical->setValue(vertical->value() + delta.y());
+            } else if (panning && release && pointer->button() == Qt::LeftButton) {
+                panning = false;
+            } else {
+                return false;
+            }
+            event->accept();
+            return true;
         }
-        if(event->type()==QEvent::MouseMove && panning) {
-            auto *mouse=static_cast<QMouseEvent*>(event);
-            const QPoint current=pageTarget?pagesView->viewport()->mapFromGlobal(canvas->mapToGlobal(mouse->position().toPoint())):mouse->position().toPoint();
-            pagesView->horizontalScrollBar()->setValue(pagesView->horizontalScrollBar()->value()-current.x()+panPosition.x());
-            pagesView->verticalScrollBar()->setValue(pagesView->verticalScrollBar()->value()-current.y()+panPosition.y());
-            panPosition=current; return true;
-        }
-        if(event->type()==QEvent::MouseButtonRelease && panning) { panning=false; pagesView->viewport()->setCursor(Qt::OpenHandCursor); return true; }
-        if(event->type()==QEvent::TabletPress && spaceDown) { panning=true; panPosition=static_cast<QTabletEvent*>(event)->position().toPoint(); return true; }
-        if(event->type()==QEvent::TabletMove && panning) {
-            auto *tablet=static_cast<QTabletEvent*>(event); const QPoint current=tablet->position().toPoint();
-            pagesView->horizontalScrollBar()->setValue(pagesView->horizontalScrollBar()->value()-current.x()+panPosition.x());
-            pagesView->verticalScrollBar()->setValue(pagesView->verticalScrollBar()->value()-current.y()+panPosition.y()); panPosition=current; return true;
-        }
-        if(event->type()==QEvent::TabletRelease && panning) { panning=false; return true; }
         return false;
     }
     bool confirmDiscard() {
@@ -439,6 +448,7 @@ class Desk : public QMainWindow {
     }
     Paper *addPageWidget(const NotebookPage &page, int layoutIndex = -1) {
         auto *canvas=new Paper(pagesContainer); canvas->setObjectName("notebookPage");
+        if (dragPaper->isChecked()) canvas->setCursor(Qt::OpenHandCursor);
         canvas->setProperty("pageId",page.id);
         canvas->setProperty("sourcePdfPage",page.sourcePdfPage);
         canvas->pageMillimeters=page.millimeters; canvas->paperStyle=page.paper; canvas->gridSpacing=page.gridSpacing;
@@ -605,6 +615,8 @@ protected:
         int index=1; for(int i=0;i<notebook.pages.size();++i) if(notebook.pages[i].id==pageId) index=i+1;
         status->setText(QString("%1     ·     第 %2 页 / %3 页     ·     %4 笔     ·     圈中 %5 笔")
             .arg(activePaper->inputStatus).arg(index).arg(notebook.pages.size()).arg(activePaper->strokes.size()).arg(activePaper->selection.size()));
+        previousPage->setEnabled(index > 1);
+        nextPage->setEnabled(index < notebook.pages.size());
         if(toolStatus) {
             QString name;
             switch(activePaper->tool) {
@@ -617,7 +629,7 @@ protected:
             const QString brush=(activePaper->tool==Tool::Pen || activePaper->tool==Tool::Marker)
                 ? QString(" · %1 · %2 px").arg(appearance.color.name(QColor::HexRgb)).arg(appearance.width,0,'f',1)
                 : QString();
-            toolStatus->setText("当前工具："+name+brush);
+            toolStatus->setText(dragPaper->isChecked() ? QString("拖动纸面 · 选笔继续写") : "当前工具："+name+brush);
             toolStatus->setToolTip(toolStatus->text());
         }
         if (!context->error().isEmpty()) status->setText(status->text()+"     ·     "+context->error());
@@ -708,7 +720,6 @@ protected:
         if((watched==pagesView || watched==pagesView->viewport()) && event->type()==QEvent::Resize) updatePageGeometry();
         if(auto *canvas=dynamic_cast<Paper*>(watched)) {
             if(event->type()==QEvent::Resize && canvas==activePaper) positionNote();
-            if(handleViewEvent(watched,event)) return true;
             if (event->type()==QEvent::FocusIn) {
                 const auto reason=static_cast<QFocusEvent *>(event)->reason();
                 if (reason==Qt::TabFocusReason || reason==Qt::BacktabFocusReason || reason==Qt::OtherFocusReason)
@@ -808,6 +819,27 @@ public:
         paper->paletteRequested=[this](QPoint at){
             if (!documentMenu->isVisible()) documentMenu->popup(at);
         };
+        auto pageAction = [&](const QString &label, int offset) {
+            QAction *action = documentMenu->addAction(label);
+            connect(action, &QAction::triggered, this, [this,offset] {
+                const int target = pagesLayout->indexOf(activePaper) + offset;
+                if (target >= 0 && target < notebook.pages.size()) activatePage(notebook.pages.at(target).id);
+            });
+            return action;
+        };
+        previousPage = pageAction("上一页", -1);
+        nextPage = pageAction("下一页", 1);
+        dragPaper = documentMenu->addAction("拖动纸面");
+        dragPaper->setCheckable(true);
+        group->addAction(dragPaper);
+        connect(dragPaper, &QAction::toggled, this, [this](bool enabled) {
+            panning = false;
+            for (auto *widget : pagesContainer->findChildren<QWidget *>())
+                if (auto *page = dynamic_cast<Paper *>(widget))
+                    page->setCursor(enabled ? Qt::OpenHandCursor : Qt::CrossCursor);
+            refresh();
+        });
+        documentMenu->addSeparator();
         QAction *newDocument=documentMenu->addAction("新建笔记");
         QAction *importPdf=documentMenu->addAction("导入 PDF 讲义…");
         QAction *newPage=documentMenu->addAction("添加下一页");
@@ -853,6 +885,9 @@ public:
             registerShortcut(action,id,key);
             addAction(action);
         };
+        bindDocumentAction(previousPage,"previousPage","PgUp");
+        bindDocumentAction(nextPage,"nextPage","PgDown");
+        bindDocumentAction(dragPaper,"dragPaper","");
         bindDocumentAction(newDocument,"newNotebook","Ctrl+N");
         bindDocumentAction(open,"openNotebook","Ctrl+O");
         bindDocumentAction(save,"saveNotebook","Ctrl+S");
@@ -863,6 +898,9 @@ public:
         bindDocumentAction(paperSettings,"paperSettings","");
         auto *folder=toolsMenu->addAction("默认文件夹…");
         connect(folder,&QAction::triggered,this,&Desk::chooseDocumentDirectory);
+        documentMenu->addSeparator();
+        documentMenu->addAction(shortcutSettingsAction);
+        documentMenu->addAction(folder);
         head->addWidget(toolStatus); column->addLayout(head);
         column->addWidget(brushes);
         auto body=new QHBoxLayout; body->setSpacing(12); column->addLayout(body,1);
@@ -874,7 +912,17 @@ public:
         pagesView->viewport()->setAttribute(Qt::WA_AcceptTouchEvents, false);
         pagesView->viewport()->setCursor(Qt::OpenHandCursor); pagesView->viewport()->setMouseTracking(true);
         status->setToolTip("Agent 会话 PID  "+QString::number(QCoreApplication::applicationPid()));
-        status->setObjectName("status"); column->addWidget(status);
+        auto *navigation = new QHBoxLayout;
+        for (auto *action : {previousPage, nextPage}) {
+            auto *button = new QToolButton;
+            button->setDefaultAction(action);
+            button->setToolButtonStyle(Qt::ToolButtonTextOnly);
+            button->setFocusPolicy(Qt::NoFocus);
+            navigation->addWidget(button);
+        }
+        status->setObjectName("status");
+        navigation->addWidget(status, 1);
+        column->addLayout(navigation);
         auto buildInfo = new QLabel(QString::fromStdString(BuildMetadata::current().displayText()));
         buildInfo->setObjectName("buildInfo");
         buildInfo->setTextInteractionFlags(Qt::TextSelectableByMouse);
