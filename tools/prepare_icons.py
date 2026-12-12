@@ -8,6 +8,7 @@ import re
 import shutil
 import struct
 import subprocess
+import tempfile
 
 SIZES = (16, 32, 48, 64, 128, 256, 512, 1024)
 ICNS_TYPES = {16: b"icp4", 32: b"icp5", 64: b"icp6", 128: b"ic07", 256: b"ic08", 512: b"ic09", 1024: b"ic10"}
@@ -41,6 +42,17 @@ def render_png(svg: str, size: int) -> bytes:
 
 
 def make_icns(pngs: dict[int, bytes]) -> bytes:
+    if shutil.which("iconutil"):
+        with tempfile.TemporaryDirectory() as temporary:
+            iconset = pathlib.Path(temporary) / "InkMate.iconset"
+            iconset.mkdir()
+            for logical_size in (16, 32, 128, 256, 512):
+                for scale, suffix in ((1, ""), (2, "@2x")):
+                    name = f"icon_{logical_size}x{logical_size}{suffix}.png"
+                    (iconset / name).write_bytes(pngs[logical_size * scale])
+            icon_file = iconset.with_suffix(".icns")
+            subprocess.run(["iconutil", "-c", "icns", str(iconset), "-o", str(icon_file)], check=True)
+            return icon_file.read_bytes()
     chunks = []
     for size, data in pngs.items():
         kind = ICNS_TYPES.get(size)
@@ -98,7 +110,8 @@ def verify_package(output: pathlib.Path) -> None:
             raise ValueError("invalid ICNS chunk length")
         chunks.add(kind)
         offset += length
-    if not set(ICNS_TYPES.values()).issubset(chunks):
+    apple_types = {b"ic04", b"ic05", b"ic11", b"ic12", b"ic07", b"ic08", b"ic09", b"ic10"}
+    if not (apple_types <= chunks or set(ICNS_TYPES.values()) <= chunks):
         raise ValueError("ICNS is missing a required 16–1024 px representation")
     ico = (output / "InkMate.ico").read_bytes()
     if ico[:4] != b"\x00\x00\x01\x00":
@@ -126,6 +139,8 @@ def main() -> int:
     if args.candidate and not args.source:
         parser.error("--candidate requires --source")
     if args.png:
+        if not shutil.which("iconutil"):
+            parser.error("generate the production PNG derivatives on macOS with iconutil")
         pngs = {size: subprocess.check_output([
             "magick", str(args.png), "-filter", "Lanczos", "-resize", f"{size}x{size}",
             "-strip", "-depth", "8", "PNG32:-",

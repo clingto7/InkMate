@@ -87,6 +87,22 @@ jobs:
           /usr/bin/codesign --verify --deep --strict --verbose=2 "$app"
           file "$app/Contents/MacOS/InkMatePrototype"
           test "$(/usr/bin/lipo -archs "$app/Contents/MacOS/InkMatePrototype")" = "arm64"
+          icon_name=$(plutil -extract CFBundleIconFile raw "$app/Contents/Info.plist")
+          iconutil -c iconset "$app/Contents/Resources/$icon_name" -o "$RUNNER_TEMP/app.iconset"
+          runtime="$app/Contents/Resources/ocr-runtime"
+          PYTHONPATH="$runtime/site-packages" "$runtime/bin/python3" - <<'PYTHON'
+          import os
+          from pathlib import Path
+          from PIL import Image, ImageChops, ImageStat
+          def visible(path):
+              icon = Image.open(path).convert("RGBA")
+              return Image.alpha_composite(Image.new("RGBA", icon.size, "white"), icon).convert("RGB")
+          for size in (16, 32):
+              expected = Path(f"prototype/desktop/icons/hicolor/{size}x{size}/apps/inkmate.png")
+              actual = Path(os.environ["RUNNER_TEMP"]) / f"app.iconset/icon_{size}x{size}.png"
+              difference = ImageChops.difference(visible(expected), visible(actual))
+              assert max(ImageStat.Stat(difference).rms) < 20, f"{size}px native Mac icon differs from the selected artwork"
+          PYTHON
           hdiutil detach "$RUNNER_TEMP/dmg-inspect" -quiet
       - uses: actions/upload-artifact@v4
         with:
