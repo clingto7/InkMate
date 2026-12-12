@@ -192,7 +192,7 @@ jobs:
               test -x /usr/lib/inkmate/lib/inkmate/ocr-runtime/bin/python3
               grep -Fx 'Icon=inkmate' /usr/share/applications/inkmate.desktop
               for size in 16 32 48; do
-                cp "/usr/share/icons/hicolor/${size}x${size}/apps/inkmate.png" "/out/launcher-${size}.png"
+                test -s "/usr/share/icons/hicolor/${size}x${size}/apps/inkmate.png"
               done
               test "$(dpkg-deb -f /tmp/inkmate.deb Version)" = "$(sed -n "s/^version=//p" /usr/lib/inkmate/build-info.txt)"
               test "$(sed -n "s/^commit=//p" /usr/lib/inkmate/build-info.txt)" = "$EXPECTED_COMMIT"
@@ -227,16 +227,15 @@ jobs:
         shell: bash
         run: |
           set -eu
-          dpkg-deb -x "inkmate-ubuntu-${{ matrix.arch }}.deb" "$RUNNER_TEMP/menu"
-          XDG_DATA_HOME="$RUNNER_TEMP/menu/usr/share" xvfb-run -a /usr/bin/python3 - <<'PYTHON'
+          sudo apt-get install -y "./inkmate-ubuntu-${{ matrix.arch }}.deb"
+          xvfb-run -a /usr/bin/python3 - <<'PYTHON'
           from pathlib import Path
-          import os
           import gi
           gi.require_version("Gtk", "3.0")
           from gi.repository import Gio, Gtk
           entry = Gio.DesktopAppInfo.new("inkmate.desktop")
           theme = Gtk.IconTheme.get_default()
-          root = Path(os.environ["XDG_DATA_HOME"]) / "icons/hicolor"
+          root = Path("/usr/share/icons/hicolor")
           for size in (16, 32, 48):
               icon = theme.lookup_by_gicon(entry.get_icon(), size, Gtk.IconLookupFlags.FORCE_SIZE)
               assert Path(icon.get_filename()).resolve() == root / f"{size}x{size}/apps/inkmate.png"
