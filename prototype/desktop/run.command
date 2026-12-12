@@ -26,6 +26,7 @@ esac
 
 cd "$(dirname "$0")"
 build="${TMPDIR:-/tmp}/inkmate-qt-prototype"
+if [ "$(uname -s)" = Darwin ]; then build="$build.noindex"; fi
 cmake -S . -B "$build" -DCMAKE_BUILD_TYPE=Release
 cmake --build "$build" --config Release
 if [ "$(uname)" = Darwin ]; then

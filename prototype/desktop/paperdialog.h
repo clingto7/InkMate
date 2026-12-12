@@ -11,4 +11,5 @@ private:
     QComboBox *orientation;
     QDoubleSpinBox *width, *height, *grid, *spacing, *lineWidth, *lineLength;
     QComboBox *style;
+    QCheckBox *fullWidth;
 };

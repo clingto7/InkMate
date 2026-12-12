@@ -382,7 +382,7 @@ class Desk : public QMainWindow {
         notebook=Notebook::create(); pageId=notebook.pages.first().id; currentFile.clear();
         paper->setProperty("pageId",pageId); paper->setProperty("sourcePdfPage",-1);
         paper->pageMillimeters={297,210}; paper->paperStyle="blank"; paper->gridSpacing=8;
-        paper->ruledSpacing=8; paper->ruledWidth=.3; paper->ruledLength=180;
+        paper->ruledSpacing=8; paper->ruledWidth=.3; paper->ruledLength=FullPaperWidth;
         paper->sourcePagePng.clear(); paper->sourcePageCacheKey.clear();
         paper->setStrokes({}); paper->setDisplaySize({900,760}); pagesLayout->addWidget(paper); fitPages();
         dirty=false; setWindowTitle("墨伴 · 独立笔记"); context->setPaper(paper); refresh(); scrollPageIntoView(paper);
@@ -484,7 +484,15 @@ class Desk : public QMainWindow {
     }
     void addNotebookPage() {
         capturePage(); NotebookPage page; page.id=freshId();
-        if(!notebook.pages.isEmpty()) page.millimeters=notebook.pages.last().millimeters;
+        if (!notebook.pages.isEmpty()) {
+            const auto &previous = notebook.pages.last();
+            page.millimeters = previous.millimeters;
+            page.paper = previous.paper;
+            page.gridSpacing = previous.gridSpacing;
+            page.ruledSpacing = previous.ruledSpacing;
+            page.ruledWidth = previous.ruledWidth;
+            page.ruledLength = previous.ruledLength;
+        }
         notebook.pages.append(page); scheduleCheckpoint(); auto *canvas=addPageWidget(page); pagesContainer->adjustSize(); activatePage(page.id); canvas->setFocus();
     }
     void insertNotebookPageAfterActive() {
@@ -870,7 +878,7 @@ static int verifyOfflineOcr(QApplication &app, Desk &desk) {
     if(!scratchStarted) return finish(false,"scratch notebook action not found");
     if(!paper->strokes.isEmpty()) return finish(false,"scratch notebook did not open blank");
     if(paper->pageMillimeters!=QSizeF(297,210) || paper->paperStyle!="blank" || paper->gridSpacing!=8 ||
-       paper->ruledSpacing!=8 || paper->ruledWidth!=.3 || paper->ruledLength!=180)
+       paper->ruledSpacing!=8 || paper->ruledWidth!=.3 || paper->ruledLength!=FullPaperWidth)
         return finish(false,"scratch notebook paper settings do not match the offline fixture");
     desk.findChild<QAction*>("fitPage")->trigger();
     app.processEvents();

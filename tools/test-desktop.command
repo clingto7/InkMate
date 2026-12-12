@@ -2,7 +2,9 @@
 set -eu
 
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-build_dir=${INKMATE_BUILD_DIR:-"$repo_root/build/desktop-regression"}
+default_build_dir="$repo_root/build/desktop-regression"
+if [ "$(uname -s)" = Darwin ]; then default_build_dir="$default_build_dir.noindex"; fi
+build_dir=${INKMATE_BUILD_DIR:-"$default_build_dir"}
 ocr_python=${INKMATE_OCR_PYTHON:-python3}
 
 cmake -S "$repo_root/prototype/desktop" -B "$build_dir" \

@@ -38,7 +38,8 @@ QJsonObject Notebook::toJson() const {
         pageArray.append(QJsonObject{{"id",page.id},{"widthMm",page.millimeters.width()},
             {"heightMm",page.millimeters.height()},{"paper",page.paper},{"gridSpacingMm",page.gridSpacing},
             {"ruledSpacingMm",page.ruledSpacing},{"ruledLineWidthMm",page.ruledWidth},
-            {"ruledLengthMm",page.ruledLength},
+            {"ruledLengthMm",page.ruledLength == FullPaperWidth ? page.millimeters.width() : page.ruledLength},
+            {"ruledFullWidth",page.ruledLength == FullPaperWidth},
             {"sourcePdfPage",page.sourcePdfPage},
             {"strokes",strokeArray}});
     }
@@ -71,12 +72,14 @@ std::optional<Notebook> Notebook::fromJson(const QJsonObject &o, QString *error)
         page.paper=p.value("paper").toString(); page.gridSpacing=p.value("gridSpacingMm").toDouble(8);
         page.ruledSpacing=p.value("ruledSpacingMm").toDouble(page.gridSpacing);
         page.ruledWidth=p.value("ruledLineWidthMm").toDouble(.3);
-        page.ruledLength=p.value("ruledLengthMm").toDouble(180);
+        page.ruledLength=p.value("ruledLengthMm").toDouble(page.millimeters.width());
         page.sourcePdfPage = version == 2 ? p.value("sourcePdfPage").toInt(-1) : -1;
         if(page.id.isEmpty() || ids.contains(page.id) || page.millimeters.width()<=0 || page.millimeters.height()<=0 ||
            (page.paper!="blank" && page.paper!="ruled" && page.paper!="grid") || page.sourcePdfPage < -1 ||
            page.gridSpacing<=0 || page.ruledSpacing<=0 || page.ruledWidth<=0 || page.ruledLength<=0 ||
            (page.sourcePdfPage >= 0 && n.embeddedPdf.isEmpty())) return fail("Invalid page metadata");
+        if (p.value("ruledFullWidth").toBool() || !p.contains("ruledLengthMm"))
+            page.ruledLength = FullPaperWidth;
         ids.insert(page.id);
         for(const auto &sv:p.value("strokes").toArray()) {
             auto so=sv.toObject(); auto parsed=parseTool(so.value("tool").toString());
@@ -191,7 +194,7 @@ void Paper::paintForExport(QPainter &p, const QRectF &target) const {
         }
     } else if (paperStyle == "ruled") {
         const qreal spacing = ruledSpacing * target.height() / pageMillimeters.height();
-        const qreal length = ruledLength * target.width() / pageMillimeters.width();
+        const qreal length = ruledLength == FullPaperWidth ? target.width() : ruledLength * target.width() / pageMillimeters.width();
         const qreal lineWidth = ruledWidth * target.width() / pageMillimeters.width();
         p.setPen(QPen(QColor("#e4e6dc"), qMax<qreal>(.2, lineWidth)));
         if (spacing > 0 && length > 0)
@@ -272,7 +275,7 @@ void Paper::paintEvent(QPaintEvent *) {
         }
     } else if (paperStyle=="ruled") {
         const qreal requestedSpacing=ruledSpacing*ink.height()/pageMillimeters.height();
-        const qreal requestedLength=ruledLength*ink.width()/pageMillimeters.width();
+        const qreal requestedLength=ruledLength == FullPaperWidth ? ink.width() : ruledLength*ink.width()/pageMillimeters.width();
         const qreal requestedWidth=ruledWidth*ink.width()/pageMillimeters.width();
         if (std::isfinite(requestedSpacing) && std::isfinite(requestedLength) &&
             std::isfinite(requestedWidth) && requestedSpacing>=2 &&

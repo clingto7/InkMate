@@ -21,6 +21,8 @@ struct Stroke {
     BrushAppearance brush;
 };
 
+inline constexpr qreal FullPaperWidth = 0;
+
 struct NotebookPage {
     QString id;
     QSizeF millimeters{297, 210};
@@ -28,7 +30,7 @@ struct NotebookPage {
     qreal gridSpacing = 8;
     qreal ruledSpacing = 8;
     qreal ruledWidth = 0.3;
-    qreal ruledLength = 180;
+    qreal ruledLength = FullPaperWidth;
     int sourcePdfPage = -1;
     QByteArray sourcePagePng;
     QString sourcePageCacheKey;
@@ -60,7 +62,7 @@ public:
     qreal gridSpacing = 8;
     qreal ruledSpacing = 8;
     qreal ruledWidth = 0.3;
-    qreal ruledLength = 180;
+    qreal ruledLength = FullPaperWidth;
     QByteArray sourcePagePng;
     QString sourcePageCacheKey;
     QList<int> selection;

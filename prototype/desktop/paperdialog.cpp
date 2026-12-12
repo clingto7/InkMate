@@ -67,7 +67,12 @@ PaperDialog::PaperDialog(const NotebookPage &page, QWidget *parent)
     lineWidth = millimeterSpinBox("ruledLineWidthMm", .05, 3,
                                   page.ruledWidth, this);
     lineLength = millimeterSpinBox("ruledLengthMm", 10, 2000,
-                                   page.ruledLength, this);
+                                   page.ruledLength == FullPaperWidth ? page.millimeters.width() : page.ruledLength, this);
+    fullWidth = new QCheckBox("随纸张铺满", this);
+    fullWidth->setObjectName("ruledFullWidth");
+    fullWidth->setChecked(page.ruledLength == FullPaperWidth);
+    lineLength->setDisabled(fullWidth->isChecked());
+    connect(fullWidth, &QCheckBox::toggled, lineLength, &QWidget::setDisabled);
 
     form->addRow("纸型", preset);
     form->addRow("方向", orientation);
@@ -77,7 +82,10 @@ PaperDialog::PaperDialog(const NotebookPage &page, QWidget *parent)
     form->addRow("方格边长", grid);
     form->addRow("横线行距", spacing);
     form->addRow("横线宽度", lineWidth);
-    form->addRow("横线长度", lineLength);
+    auto *lengthRow = new QHBoxLayout;
+    lengthRow->addWidget(fullWidth);
+    lengthRow->addWidget(lineLength);
+    form->addRow("横线长度", lengthRow);
     if (page.sourcePdfPage >= 0) {
         sourceSize = page.millimeters;
         width->setRange(sourceSize.width(), sourceSize.width());
@@ -154,6 +162,6 @@ NotebookPage PaperDialog::configuredPage() const {
     result.gridSpacing = grid->value();
     result.ruledSpacing = spacing->value();
     result.ruledWidth = lineWidth->value();
-    result.ruledLength = lineLength->value();
+    result.ruledLength = fullWidth->isChecked() ? FullPaperWidth : lineLength->value();
     return result;
 }

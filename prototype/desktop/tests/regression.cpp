@@ -25,10 +25,15 @@ static int verifyViewNavigation(QApplication &app) {
     for(auto *widget:desk.findChildren<QWidget*>()) if((first=dynamic_cast<Paper*>(widget))) break;
     verify(view && first,"navigation verifier opens the notebook scroll view");
     auto trigger=[&](const QString &name){for(auto *action:desk.findChildren<QAction*>())if(action->text()==name){action->trigger();app.processEvents();return;}throw std::runtime_error("navigation action missing");};
+    first->paperStyle="grid"; first->gridSpacing=5;
+    first->ruledSpacing=10; first->ruledWidth=.4; first->ruledLength=145;
     trigger("添加下一页");
     Paper *second=nullptr;
     for(auto *widget:desk.findChildren<QWidget*>()) if(auto *page=dynamic_cast<Paper*>(widget);page && page!=first) second=page;
-    verify(second,"navigation verifier opens a second page");
+    verify(second && second->paperStyle=="grid" && second->gridSpacing==5 &&
+           second->ruledSpacing==10 && second->ruledWidth==.4 && second->ruledLength==145 &&
+           second->pageMillimeters==first->pageMillimeters && second->strokes.isEmpty(),
+           "append inherits the preceding paper settings without its strokes");
     second->pageMillimeters={210,297};
     desk.findChild<QAction*>("fitPage")->trigger(); app.processEvents();
     verify(view->verticalScrollBar()->value()>0 && second->height()<=view->viewport()->height(),
@@ -221,6 +226,18 @@ int main(int argc, char **argv) {
     verify(ruledImage.pixelColor(qRound(ruledInk.left()+20),ruledY)!=QColor("#fffdf8") &&
            ruledImage.pixelColor(ruledX+4,ruledY)==QColor("#fffdf8"),
            "reopened ruled page renders measured spacing and configured line length");
+    PaperDialog defaultPaper(NotebookPage{});
+    verify(defaultPaper.configuredPage().ruledLength==FullPaperWidth, "new paper defaults to full-width ruling");
+    rendered.ruledLength=FullPaperWidth;
+    const auto fullImage=rendered.grab().toImage();
+    verify(fullImage.pixelColor(qRound(ruledInk.right())-2,ruledY)!=QColor("#fffdf8"),
+           "full-width ruling reaches the right paper edge");
+    QImage exported(600,400,QImage::Format_RGB32);
+    QPainter exportPainter(&exported);
+    rendered.pageMillimeters={300,200}; rendered.ruledSpacing=10; rendered.ruledWidth=1;
+    rendered.paintForExport(exportPainter,exported.rect()); exportPainter.end();
+    verify(exported.pixelColor(598,20)!=QColor("#fffdf8"), "exported ruling reaches the right paper edge");
+    verify(portableCopy->pages.first().ruledLength==FullPaperWidth, "full-width mode survives save and reopen");
     rendered.gridSpacing=0;rendered.paperStyle="grid";rendered.update();app.processEvents();rendered.grab();
     rendered.gridSpacing=1e-300;rendered.update();app.processEvents();rendered.grab();
     rendered.gridSpacing=std::numeric_limits<qreal>::infinity();rendered.update();app.processEvents();rendered.grab();
