@@ -40,7 +40,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install build tools
-        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build g++ dpkg-dev patchelf libgl1-mesa-dev libxkbcommon-dev libxcb-cursor-dev libxcb-xinerama0
+        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build g++ dpkg-dev gir1.2-gtk-3.0 python3-gi xvfb xauth hicolor-icon-theme patchelf libgl1-mesa-dev libxkbcommon-dev libxcb-cursor-dev libxcb-xinerama0
 
       - name: Install Qt 6.8.3
         uses: jurplel/install-qt-action@v4
@@ -115,15 +115,9 @@ jobs:
         run: |
           set -euxo pipefail
           package="$PWD/debroot"
-          mkdir -p "$package/DEBIAN" "$package/usr/lib/inkmate" "$package/usr/bin" "$package/usr/share/applications" "$package/usr/share/icons/hicolor/scalable/apps"
+          mkdir -p "$package/DEBIAN" "$package/usr/lib/inkmate" "$package/usr/bin" "$package/usr/share/applications" "$package/usr/share/icons"
           cp -a staging/. "$package/usr/lib/inkmate/"
-          if [ -d staging/share/icons/hicolor ]; then
-            cp -a staging/share/icons/hicolor/. "$package/usr/share/icons/hicolor/"
-          else
-          cat > "$package/usr/share/icons/hicolor/scalable/apps/inkmate.svg" <<'ICON'
-          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect x="4" y="4" width="56" height="56" rx="13" fill="#275b4d"/><path d="M18 45 45 18l4 4-27 27-7 2z" fill="#fffdf8"/><path d="M18 47 17 42l5 5z" fill="#d8a85f"/></svg>
-          ICON
-          fi
+          mv "$package/usr/lib/inkmate/share/icons/hicolor" "$package/usr/share/icons/"
           cat > "$package/usr/share/applications/inkmate.desktop" <<'DESKTOP'
           [Desktop Entry]
           Type=Application
@@ -196,7 +190,10 @@ jobs:
               done
               dpkg -i /tmp/inkmate.deb
               test -x /usr/lib/inkmate/lib/inkmate/ocr-runtime/bin/python3
-              test -f /usr/share/applications/inkmate.desktop
+              grep -Fx 'Icon=inkmate' /usr/share/applications/inkmate.desktop
+              for size in 16 32 48; do
+                cp "/usr/share/icons/hicolor/${size}x${size}/apps/inkmate.png" "/out/launcher-${size}.png"
+              done
               test "$(dpkg-deb -f /tmp/inkmate.deb Version)" = "$(sed -n "s/^version=//p" /usr/lib/inkmate/build-info.txt)"
               test "$(sed -n "s/^commit=//p" /usr/lib/inkmate/build-info.txt)" = "$EXPECTED_COMMIT"
               test "$(sed -n "s/^channel=//p" /usr/lib/inkmate/build-info.txt)" = preview
@@ -226,11 +223,32 @@ jobs:
               jq --arg os 'Ubuntu ${{ matrix.ubuntu }}' --arg architecture '${{ matrix.arch }}' '. + {os: $os, architecture: $architecture}' /home/learner/classroom-notebook-evidence.json > /out/classroom-notebook-evidence.json
           OFFLINE
 
+      - name: Resolve the packaged desktop entry at launcher sizes
+        shell: bash
+        run: |
+          set -eu
+          dpkg-deb -x "inkmate-ubuntu-${{ matrix.arch }}.deb" "$RUNNER_TEMP/menu"
+          XDG_DATA_HOME="$RUNNER_TEMP/menu/usr/share" xvfb-run -a /usr/bin/python3 - <<'PYTHON'
+          from pathlib import Path
+          import os
+          import gi
+          gi.require_version("Gtk", "3.0")
+          from gi.repository import Gio, Gtk
+          entry = Gio.DesktopAppInfo.new("inkmate.desktop")
+          theme = Gtk.IconTheme.get_default()
+          root = Path(os.environ["XDG_DATA_HOME"]) / "icons/hicolor"
+          for size in (16, 32, 48):
+              icon = theme.lookup_by_gicon(entry.get_icon(), size, Gtk.IconLookupFlags.FORCE_SIZE)
+              assert Path(icon.get_filename()).resolve() == root / f"{size}x{size}/apps/inkmate.png"
+              icon.load_icon().savev(f"ubuntu-evidence/launcher-{size}.png", "png", [], [])
+          PYTHON
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: inkmate-ubuntu-${{ matrix.arch }}-offline-evidence-${{ github.sha }}
           path: |
+            ubuntu-evidence/launcher-*.png
             ubuntu-evidence/offline-ocr-evidence.json
             ubuntu-evidence/classroom-notebook-evidence.json
           if-no-files-found: warn

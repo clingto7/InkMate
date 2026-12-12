@@ -38,7 +38,7 @@
 
 2026-12-12 决定：独立笔记和 PDF 讲义两遍试写已完成，顶部工具栏已选定。第二阶段剩余工作集中在应用图标。整体 UI 的进一步设计、交互打磨和动效探索留到后续迭代，具体排期待定。
 
-图标以「墨水小精灵」表达手写与陪伴。首轮有[墨尾](design/ink-sprite/brush-tail.png)和[墨滴](design/ink-sprite/ink-drop.png)两个候选。[小尺寸对照](design/ink-sprite/small-sizes.png)按上、下两行排列，在浅色和深色底上各展示 48、32、16 像素。候选待选定。
+选定第一款[「墨尾」](design/ink-sprite/brush-tail.png)作为桌面应用图标母版。弯起的收笔和向上看的双眼，让纸上的墨迹像一个活过来的伙伴。两款方向的[小尺寸对照](design/ink-sprite/small-sizes.png)中，上排是墨尾。
 
 **阶段出口**：在已经走通两段课堂任务的三端桌面预览版中采用选定的图标。交付母版和平台资源，在 macOS Dock、Windows 任务栏和 Ubuntu 应用列表中检查小尺寸辨识度。图标验收由 [#20](https://github.com/clingto7/InkMate/issues/20) 跟踪。
 

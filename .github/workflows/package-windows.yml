@@ -219,6 +219,12 @@ jobs:
             }
             & $installerShell -NoProfile -ExecutionPolicy Bypass -File $installer -InstallRoot $installRoot
             if ($LASTEXITCODE -ne 0) { throw 'Offline installer failed' }
+            Add-Type -AssemblyName System.Drawing
+            $shellIcon = [System.Drawing.Icon]::ExtractAssociatedIcon($installed)
+            $bitmap = $shellIcon.ToBitmap()
+            $bitmap.Save((Join-Path $env:RUNNER_TEMP 'shell-icon.png'), [System.Drawing.Imaging.ImageFormat]::Png)
+            $bitmap.Dispose()
+            $shellIcon.Dispose()
             $buildInfo = Get-Content (Join-Path $installRoot 'build-info.txt') -Raw
             $version = [regex]::Match($buildInfo, '(?m)^version=(.+)$').Groups[1].Value.Trim()
             $commit = [regex]::Match($buildInfo, '(?m)^commit=(.+)$').Groups[1].Value.Trim()
@@ -282,6 +288,7 @@ jobs:
         with:
           name: inkmate-windows-${{ matrix.arch }}-offline-evidence-${{ github.sha }}
           path: |
+            ${{ runner.temp }}/shell-icon.png
             ${{ runner.temp }}/offline-ocr-evidence.json
             ${{ runner.temp }}/offline-ocr.stdout.json
             ${{ runner.temp }}/offline-ocr.stderr.log

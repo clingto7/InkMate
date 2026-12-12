@@ -1,10 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare reversible native icon packages from the trial's SVG candidates.
-
-SVG rasterization is delegated to the already available `rsvg-convert` utility.
-No candidate is selected unless --candidate is supplied; omitting it prepares
-all three in separately named directories.
-"""
+"""Prepare native icon resources from the selected PNG or the historical SVG trials."""
 from __future__ import annotations
 
 import argparse
@@ -73,16 +68,22 @@ def write_package(svg: str, candidate: str, output: pathlib.Path) -> None:
     (output / "InkMate.svg").write_text(svg, encoding="utf-8")
     (output / "inkmate.svg").write_text(svg, encoding="utf-8")
     pngs = {size: render_png(svg, size) for size in SIZES}
-    (output / "InkMate.icns").write_bytes(make_icns(pngs))
-    (output / "InkMate.ico").write_bytes(make_ico(pngs))
     icons = output / "hicolor"
     (icons / "scalable/apps").mkdir(parents=True, exist_ok=True)
     shutil.copyfile(output / "inkmate.svg", icons / "scalable/apps/inkmate.svg")
+    (output / "candidate.txt").write_text(candidate + "\n", encoding="utf-8")
+    write_native_icons(pngs, output)
+
+
+def write_native_icons(pngs: dict[int, bytes], output: pathlib.Path) -> None:
+    output.mkdir(parents=True, exist_ok=True)
+    (output / "InkMate.icns").write_bytes(make_icns(pngs))
+    (output / "InkMate.ico").write_bytes(make_ico(pngs))
+    icons = output / "hicolor"
     for size, data in pngs.items():
         target = icons / f"{size}x{size}/apps/inkmate.png"
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
-    (output / "candidate.txt").write_text(candidate + "\n", encoding="utf-8")
 
 
 def verify_package(output: pathlib.Path) -> None:
@@ -115,13 +116,23 @@ def verify_package(output: pathlib.Path) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", type=pathlib.Path, help="trial HTML containing all three candidates")
-    parser.add_argument("--svg", type=pathlib.Path, help="one explicitly selected SVG master")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--png", type=pathlib.Path, help="selected square PNG master (requires ImageMagick)")
+    source.add_argument("--source", type=pathlib.Path, help="trial HTML containing all three candidates")
+    source.add_argument("--svg", type=pathlib.Path, help="one explicitly selected SVG master")
     parser.add_argument("--candidate", choices=IDS, help="candidate to extract from --source")
     parser.add_argument("--output", type=pathlib.Path, required=True)
     args = parser.parse_args()
-    if bool(args.source) == bool(args.svg) or (args.candidate and not args.source):
-        parser.error("provide exactly one of --source or --svg; --candidate requires --source")
+    if args.candidate and not args.source:
+        parser.error("--candidate requires --source")
+    if args.png:
+        pngs = {size: subprocess.check_output([
+            "magick", str(args.png), "-filter", "Lanczos", "-resize", f"{size}x{size}",
+            "-strip", "-depth", "8", "PNG32:-",
+        ]) for size in SIZES}
+        write_native_icons(pngs, args.output)
+        verify_package(args.output)
+        return 0
     if args.svg:
         candidates = {"selected-master": args.svg.read_text(encoding="utf-8")}
     else:

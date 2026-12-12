@@ -262,7 +262,7 @@ jobs:
             echo
             echo "Mac classroom trial with XPPen Deco 01 V3: pressure changes line width, loops stay continuous, strokes can enter from outside the paper, and the side-button menu opens once per press. Erasing, undo/redo and the first stroke after switching tools were also checked. See [trial builds and results](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_SHA}/docs/adr/0002-desktop-input.md). The five tag-specific package checks use simulated input."
             echo
-            echo "The classroom toolbar defaults to the top. Custom application icon design was deferred after the trial."
+            echo "The classroom toolbar defaults to the top. The desktop packages use the selected Brush Tail ink-sprite icon."
             echo
             echo "Detailed runtime and support notes: [release readiness](https://github.com/${GITHUB_REPOSITORY}/blob/${GITHUB_SHA}/docs/packaging/release-readiness.md)."
             echo

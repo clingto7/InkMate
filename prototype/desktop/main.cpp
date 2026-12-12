@@ -1308,8 +1308,10 @@ int main(int argc,char **argv) {
         return readAgentContext(cli.arguments().value(2),cli.arguments().at(1)=="--watch-context");
     }
     QApplication app(argc,argv);
-#ifdef INKMATE_HAS_ICON
-    app.setWindowIcon(QIcon(":/inkmate/app-icon.png"));
+#ifndef Q_OS_MACOS
+    app.setDesktopFileName("inkmate");
+    const QIcon icon(":/inkmate/app-icon.png");
+    if (!icon.isNull()) app.setWindowIcon(icon);
 #endif
     app.setOrganizationName("InkMate");
     app.setApplicationName("墨伴");
