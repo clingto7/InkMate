@@ -4,7 +4,7 @@ InkMate explores handwriting-first AI learning support for university students. 
 
 ## 试用交付
 
-邀请用户试写时使用 [README 中的固定安装入口](README.md#打开当前试用版)，说明本轮的 Release 标签和提交号。开发构建与临时验收副本留在开发流程中；每轮交付试写前，将本轮通过验收的标签安装到原位置，核对已安装程序的版本和提交号。在 Mac 上检查 Spotlight 的 InkMate 应用结果只有该安装副本；旧候选包归档到未索引目录，推出已用完的安装映像。
+遵守[本机试用版本规则](docs/adr/0004-self-contained-desktop-packages.md#本机试用版本)。每轮交付更新同一安装位置，在试用 Mac 上执行 `tools/check-trial-macos.command <本轮标签>` 并从系统入口重开后，再请用户试写。
 
 ## Agent skills
 

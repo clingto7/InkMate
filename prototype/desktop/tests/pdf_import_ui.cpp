@@ -790,5 +790,30 @@ int main(int argc, char **argv) {
                "Mac UI-saved notebook is copied to the requested cross-machine handoff path");
     }
     desk.close();
+    // Scroll without writing or focusing the page, then insert through the notebook menu.
+    const QString readingPath=temporary.filePath("reading-copy.inkmate");
+    QFile readingCopy(readingPath);
+    verify(readingCopy.open(QIODevice::WriteOnly) && readingCopy.write(portableBytes)==portableBytes.size(),
+           "isolated reading copy created");
+    readingCopy.close();
+    Desk reader;
+    reader.show();
+    verifyFileDialog(reader,"打开笔记…",readingPath,"reading copy opens");
+    app.processEvents();
+    auto *stack=reader.findChild<QWidget *>("notebookPages");
+    auto *view=reader.findChild<QScrollArea *>("pagesScrollArea");
+    auto *third=dynamic_cast<Paper *>(stack->layout()->itemAt(2)->widget());
+    const QString thirdId=third->property("pageId").toString();
+    const QString nextId=stack->layout()->itemAt(3)->widget()->property("pageId").toString();
+    view->verticalScrollBar()->setValue(third->geometry().center().y()-view->viewport()->height()/2);
+    verify(reader.findChild<QLabel *>("status")->text().contains("第 3 页"),"scroll alone updates current lecture page");
+    action(reader,"在当前页后插入空白页")->trigger();
+    app.processEvents();
+    action(reader,"保存笔记…")->trigger();
+    verify(readingCopy.open(QIODevice::ReadOnly),"continued reading copy can be reopened");
+    const auto continued=Notebook::fromJson(QJsonDocument::fromJson(readingCopy.readAll()).object());
+    verify(continued && continued->pages[2].id==thirdId && continued->pages[3].sourcePdfPage==-1 &&
+           continued->pages[4].id==nextId, "insertion follows the scrolled-to lecture page in the saved document");
+    reader.close();
     return 0;
 }

@@ -469,8 +469,8 @@ int main(int argc, char **argv) {
     paper->setStrokes(fixture); if(paper->inkChanged) paper->inkChanged(); app.processEvents();
 
     QMenu *palette = nullptr;
-    palette = desk.findChild<QMenu *>("tabletToolPalette");
-    verify(palette != nullptr, "one reusable tool palette exists");
+    palette = desk.findChild<QMenu *>("notebookMenu");
+    verify(palette && palette->actions().contains(desk.findChild<QAction *>("exportPdf")), "side button opens the shared notebook menu with document actions");
     int opens = 0;
     QObject::connect(palette, &QMenu::aboutToShow, [&] { ++opens; });
     const QPoint pos = paper->inkArea().center().toPoint();
@@ -496,7 +496,8 @@ int main(int argc, char **argv) {
     side(QEvent::TabletRelease);
     contextMenu(QContextMenuEvent::Mouse);
     verify(opens == 1, "one barrel action opens one palette");
-    palette->hide();
+    QTest::mousePress(palette, Qt::MiddleButton);
+    verify(!palette->isVisible(), "upper pen button closes the notebook menu");
     contextMenu(QContextMenuEvent::Mouse);
     verify(opens == 1, "late synthesized event cannot reopen a dismissed palette");
     side(QEvent::TabletPress);

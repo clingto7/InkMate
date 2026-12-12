@@ -10,6 +10,7 @@
 #include <QScrollArea>
 #include <QUuid>
 #include <QStandardPaths>
+#include <QScopedValueRollback>
 #include <QSettings>
 #include "buildmetadata.h"
 #include "viewtransform.h"
@@ -29,6 +30,7 @@
 #include <QDialogButtonBox>
 #include <QDoubleSpinBox>
 #include <memory>
+#include <limits>
 
 static QString shortcutSettingKey(const QAction *action) {
     return "shortcuts/" + action->objectName();
@@ -80,6 +82,8 @@ class Desk : public QMainWindow {
     qreal fitScale = 1.0;
     QString currentFile;
     bool loadingDocument = false;
+    bool adjustingView = false;
+    QMenu *documentMenu = nullptr;
     bool dirty = false;
     RecoveryStore recovery{RecoveryStore::defaultRootDirectory()};
     QString recoveryFile;
@@ -103,6 +107,7 @@ class Desk : public QMainWindow {
     }
     void updatePageGeometry() {
         if(!pagesView || !pagesContainer || !paper) return;
+        const QScopedValueRollback<bool> adjusting(adjustingView, true);
         const QSize viewport=pagesView->viewport()->size();
         if(pagesContainer->findChildren<QWidget*>().isEmpty()) return;
         const qreal scale=viewTransform.zoom();
@@ -136,6 +141,7 @@ class Desk : public QMainWindow {
         scrollPageIntoView(target);
     }
     void zoomPages(qreal factor, QPoint anchor, Paper *anchorCanvas, QPointF globalAnchor, QPointF normalized) {
+        const QScopedValueRollback<bool> adjusting(adjustingView, true);
         viewTransform.zoomBy(factor);
         updatePageGeometry();
         QApplication::sendPostedEvents(nullptr,QEvent::LayoutRequest);
@@ -344,10 +350,20 @@ class Desk : public QMainWindow {
         }
         return installNotebook(candidate,path,recovered);
     }
+    QString documentDirectory() const {
+        const QDir documents(QStandardPaths::writableLocation(QStandardPaths::DocumentsLocation));
+        const QString preferred = QSettings().value("files/defaultDirectory", documents.filePath("InkMate")).toString();
+        if (QDir().mkpath(preferred)) return preferred;
+        return documents.absolutePath();
+    }
+    void chooseDocumentDirectory() {
+        const QString chosen = QFileDialog::getExistingDirectory(this, "选择默认文件夹", documentDirectory());
+        if (!chosen.isEmpty()) QSettings().setValue("files/defaultDirectory", chosen);
+    }
     void saveNotebook() {
         capturePage();
         QString path = currentFile;
-        if (path.isEmpty()) path = QFileDialog::getSaveFileName(this,"保存墨伴笔记",notebook.title+".inkmate", "墨伴笔记 (*.inkmate)");
+        if (path.isEmpty()) path = QFileDialog::getSaveFileName(this,"保存墨伴笔记",QDir(documentDirectory()).filePath(notebook.title+".inkmate"), "墨伴笔记 (*.inkmate)");
         if(path.isEmpty()) return;
         if(!path.endsWith(".inkmate",Qt::CaseInsensitive)) path += ".inkmate";
         QSaveFile file(path);
@@ -359,7 +375,7 @@ class Desk : public QMainWindow {
     }
     void exportPdf() {
         capturePage();
-        const QString path = QFileDialog::getSaveFileName(this, "导出批注 PDF", notebook.title + ".pdf", "PDF 文档 (*.pdf)");
+        const QString path = QFileDialog::getSaveFileName(this, "导出批注 PDF", QDir(documentDirectory()).filePath(notebook.title + ".pdf"), "PDF 文档 (*.pdf)");
         if (path.isEmpty()) return;
         QString output = path;
         if (!output.endsWith(".pdf", Qt::CaseInsensitive)) output += ".pdf";
@@ -372,6 +388,7 @@ class Desk : public QMainWindow {
     }
     void newNotebook() {
         if(!confirmDiscard()) return;
+        const QScopedValueRollback<bool> adjusting(adjustingView, true);
         clearCheckpoint();
         note->hide(); discussion->hide(); note->setParent(paper);
         activePaper=paper; context->setPaper(paper);
@@ -389,7 +406,7 @@ class Desk : public QMainWindow {
     }
     void openNotebook() {
         if(!confirmDiscard()) return;
-        const QString path=QFileDialog::getOpenFileName(this,"打开墨伴笔记",{},"墨伴笔记 (*.inkmate)");
+        const QString path=QFileDialog::getOpenFileName(this,"打开墨伴笔记",documentDirectory(),"墨伴笔记 (*.inkmate)");
         if(path.isEmpty()) return;
         QFile file(path); if(!file.open(QIODevice::ReadOnly)) { QMessageBox::warning(this,"打开失败","无法读取笔记文件。"); return; }
         QJsonParseError parse; auto doc=QJsonDocument::fromJson(file.readAll(),&parse); QString error;
@@ -398,7 +415,7 @@ class Desk : public QMainWindow {
         loadNotebook(*loaded, path, false);
     }
     void importPdfNotebook() {
-        const QString path=QFileDialog::getOpenFileName(this,"导入 PDF 讲义",{},"PDF 讲义 (*.pdf)");
+        const QString path=QFileDialog::getOpenFileName(this,"导入 PDF 讲义",documentDirectory(),"PDF 讲义 (*.pdf)");
         if(path.isEmpty()) return;
         QFile file(path);
         if(!file.open(QIODevice::ReadOnly)) { QMessageBox::warning(this,"导入失败","无法读取 PDF 讲义。"); return; }
@@ -456,11 +473,28 @@ class Desk : public QMainWindow {
         };
         return canvas;
     }
+    void followViewportPage() {
+        if (loadingDocument || adjustingView || !pagesLayout->count()) return;
+        auto *bar = pagesView->verticalScrollBar();
+        const int center = pagesContainer->mapFrom(pagesView->viewport(), pagesView->viewport()->rect().center()).y();
+        int bestDistance = std::numeric_limits<int>::max();
+        Paper *nearest = nullptr;
+        for (int i = 0; i < pagesLayout->count(); ++i) {
+            auto *page = static_cast<Paper *>(pagesLayout->itemAt(i)->widget());
+            const QRect bounds = page->geometry();
+            const int distance = qMax(0, qMax(bounds.top()-center, center-bounds.bottom()));
+            if (distance < bestDistance) { nearest = page; bestDistance = distance; }
+        }
+        if (bar->value() == bar->minimum()) nearest = static_cast<Paper *>(pagesLayout->itemAt(0)->widget());
+        else if (bar->value() == bar->maximum()) nearest = static_cast<Paper *>(pagesLayout->itemAt(pagesLayout->count()-1)->widget());
+        if (nearest) activatePage(nearest->property("pageId").toString(), false);
+    }
     void scrollPageIntoView(Paper *canvas) {
         pagesLayout->activate(); pagesContainer->adjustSize(); pagesContainer->updateGeometry();
         QPointer<Paper> requested=canvas;
         QTimer::singleShot(0,this,[this,requested]{
             if(!requested || requested!=activePaper) return;
+            const QScopedValueRollback<bool> adjusting(adjustingView, true);
             pagesLayout->activate(); pagesContainer->adjustSize();
             QApplication::sendPostedEvents(nullptr,QEvent::LayoutRequest);
             const int pageTop=requested->mapTo(pagesContainer,QPoint(0,0)).y();
@@ -473,7 +507,7 @@ class Desk : public QMainWindow {
         Paper *canvas=paper;
         for(auto *widget:pagesContainer->findChildren<QWidget*>()) if(auto *candidate=dynamic_cast<Paper*>(widget)) if(candidate->property("pageId").toString()==id) {canvas=candidate;break;}
         if(activePaper==canvas) return;
-        if(activePaper) activePaper->selection.clear();
+        if(activePaper) { activePaper->selection.clear(); activePaper->update(); }
         activePaper=canvas; pageId=id;
         if(activePaper->tool==Tool::Pen || activePaper->tool==Tool::Marker) brushes->setTool(activePaper->tool);
         note->hide(); discussion->hide();
@@ -647,14 +681,43 @@ protected:
     }
 protected:
     bool eventFilter(QObject *watched,QEvent *event) override {
+        if (documentMenu && documentMenu->isVisible() &&
+            (event->type()==QEvent::TabletPress || event->type()==QEvent::MouseButtonPress)) {
+            const auto *pointer=static_cast<QSinglePointEvent *>(event);
+            if (pointer->button()==Qt::MiddleButton || pointer->button()==Qt::BackButton) {
+                documentMenu->close();
+                event->accept();
+                return true;
+            }
+        }
+        if (watched==documentMenu) {
+            if (event->type()==QEvent::TabletPress || event->type()==QEvent::TabletRelease) {
+                const auto *pen=static_cast<QTabletEvent *>(event);
+                if (pen->button()==Qt::LeftButton) {
+                    const bool pressed=event->type()==QEvent::TabletPress;
+                    QMouseEvent tap(pressed ? QEvent::MouseButtonPress : QEvent::MouseButtonRelease,
+                                    pen->position(),pen->globalPosition(),Qt::LeftButton,
+                                    pressed ? Qt::LeftButton : Qt::NoButton,pen->modifiers());
+                    QApplication::sendEvent(documentMenu,&tap);
+                    event->accept(); return true;
+                }
+            }
+        }
         if(handleMarginInk(watched,event)) return true;
         if(handleViewEvent(watched,event)) return true;
         if((watched==pagesView || watched==pagesView->viewport()) && event->type()==QEvent::Resize) updatePageGeometry();
         if(auto *canvas=dynamic_cast<Paper*>(watched)) {
             if(event->type()==QEvent::Resize && canvas==activePaper) positionNote();
             if(handleViewEvent(watched,event)) return true;
-            if(event->type()==QEvent::FocusIn || event->type()==QEvent::MouseButtonPress || event->type()==QEvent::TabletPress)
-                activatePage(canvas->property("pageId").toString());
+            if (event->type()==QEvent::FocusIn) {
+                const auto reason=static_cast<QFocusEvent *>(event)->reason();
+                if (reason==Qt::TabFocusReason || reason==Qt::BacktabFocusReason || reason==Qt::OtherFocusReason)
+                    activatePage(canvas->property("pageId").toString());
+            }
+            if (event->type()==QEvent::MouseButtonPress || event->type()==QEvent::TabletPress) {
+                if (static_cast<QSinglePointEvent *>(event)->button()==Qt::LeftButton && !spaceDown)
+                    activatePage(canvas->property("pageId").toString(), false);
+            }
         }
         return QMainWindow::eventFilter(watched,event);
     }
@@ -678,7 +741,7 @@ public:
         tools->setMovable(false); addToolBar(tools);
         auto group = new QActionGroup(this);
         auto registerShortcut = [&](QAction *action,QString id,QString defaultKey) {
-            action->setObjectName("shortcut_"+id);
+            if (action->objectName().isEmpty()) action->setObjectName("shortcut_"+id);
             QSettings settings;
             action->setShortcut(QKeySequence::fromString(
                 settings.value(shortcutSettingKey(action),defaultKey).toString(),QKeySequence::PortableText));
@@ -686,8 +749,8 @@ public:
             shortcutActions.insert(id,action);
         };
         auto addTool = [&](QString label,QString key,Tool mode,QString id) {
-            QAction *a=tools->addAction(label); a->setObjectName("tool_"+id); a->setCheckable(true); registerShortcut(a,id,key);
-            group->addAction(a); implements.append(a);
+            QAction *a=tools->addAction(label); a->setCheckable(true); registerShortcut(a,id,key);
+            group->addAction(a); addAction(a); implements.append(a);
             connect(a,&QAction::triggered,this,[this,mode]{
                 for(auto *widget:pagesContainer->findChildren<QWidget*>()) if(auto *canvas=dynamic_cast<Paper*>(widget)) canvas->tool=mode;
                 if(mode==Tool::Pen || mode==Tool::Marker) {
@@ -705,13 +768,6 @@ public:
         redoAction=tools->addAction("重做"); registerShortcut(redoAction,"redo",QKeySequence(QKeySequence::Redo).toString(QKeySequence::PortableText));
         connect(undoAction,&QAction::triggered,this,[this]{activePaper->undo();});
         connect(redoAction,&QAction::triggered,this,[this]{activePaper->redo();});
-        auto palette = new QMenu(this);
-        palette->setObjectName("tabletToolPalette");
-        palette->addActions(implements);
-        paper->paletteRequested=[palette](QPoint at){
-            if (!palette->isVisible()) palette->popup(at);
-        };
-
         toolsMenu=menuBar()->addMenu("工具");
         for (auto *action : implements) toolsMenu->addAction(action);
         toolsMenu->addSeparator(); toolsMenu->addAction(undoAction); toolsMenu->addAction(redoAction);
@@ -746,7 +802,12 @@ public:
         auto title=new QLabel("墨伴   /   草稿纸"); title->setObjectName("docTitle");
         QFont heading=title->font(); heading.setPointSize(19); heading.setBold(true); title->setFont(heading);
         head->addWidget(title); head->addStretch();
-        auto documentMenu=new QMenu("笔记",this);
+        documentMenu=new QMenu("笔记",this);
+        documentMenu->setObjectName("notebookMenu");
+        documentMenu->installEventFilter(this);
+        paper->paletteRequested=[this](QPoint at){
+            if (!documentMenu->isVisible()) documentMenu->popup(at);
+        };
         QAction *newDocument=documentMenu->addAction("新建笔记");
         QAction *importPdf=documentMenu->addAction("导入 PDF 讲义…");
         QAction *newPage=documentMenu->addAction("添加下一页");
@@ -781,18 +842,34 @@ public:
         connect(exportPdfAction,&QAction::triggered,this,[this]{exportPdf();});
         connect(open,&QAction::triggered,this,[this]{openNotebook();});
         auto documentButton=new QToolButton; documentButton->setText("笔记"); documentButton->setMenu(documentMenu); documentButton->setPopupMode(QToolButton::InstantPopup); head->addWidget(documentButton);
-        auto layoutChoice=new QComboBox;
-        layoutChoice->addItems({"工具在上","左手工具栏","底部工具栏"});
-        connect(layoutChoice,&QComboBox::currentIndexChanged,this,[this](int i){
-            const Qt::ToolBarArea positions[]={Qt::TopToolBarArea,Qt::LeftToolBarArea,Qt::BottomToolBarArea};
-            addToolBar(positions[i],tools); refresh();
+        auto *showMenu=toolsMenu->addAction("打开笔记菜单");
+        registerShortcut(showMenu,"notebookMenu","F4");
+        addAction(showMenu);
+        connect(showMenu,&QAction::triggered,this,[this,documentButton]{
+            if (!documentMenu->isVisible())
+                documentMenu->popup(documentButton->mapToGlobal(QPoint(0, documentButton->height())));
         });
-        head->addWidget(layoutChoice); head->addWidget(toolStatus); column->addLayout(head);
+        auto bindDocumentAction=[&](QAction *action, QString id, QString key){
+            registerShortcut(action,id,key);
+            addAction(action);
+        };
+        bindDocumentAction(newDocument,"newNotebook","Ctrl+N");
+        bindDocumentAction(open,"openNotebook","Ctrl+O");
+        bindDocumentAction(save,"saveNotebook","Ctrl+S");
+        bindDocumentAction(importPdf,"importPdf","Ctrl+Shift+I");
+        bindDocumentAction(exportPdfAction,"exportPdf","Ctrl+Shift+E");
+        bindDocumentAction(newPage,"appendPage","Ctrl+Return");
+        bindDocumentAction(insertPage,"insertPage","Ctrl+Shift+Return");
+        bindDocumentAction(paperSettings,"paperSettings","");
+        auto *folder=toolsMenu->addAction("默认文件夹…");
+        connect(folder,&QAction::triggered,this,&Desk::chooseDocumentDirectory);
+        head->addWidget(toolStatus); column->addLayout(head);
         column->addWidget(brushes);
         auto body=new QHBoxLayout; body->setSpacing(12); column->addLayout(body,1);
         pagesContainer->installEventFilter(this); pagesContainer->setObjectName("notebookPages"); pagesLayout=new QVBoxLayout(pagesContainer); pagesLayout->setContentsMargins(16,12,16,12); pagesLayout->setSpacing(16);
         paper->setDisplaySize({900,760}); pagesLayout->addWidget(paper);
         pagesView->setWidget(pagesContainer); pagesView->setWidgetResizable(false); pagesView->setAlignment(Qt::AlignHCenter|Qt::AlignTop); pagesView->setObjectName("pagesScrollArea"); body->addWidget(pagesView,1);
+        connect(pagesView->verticalScrollBar(), &QScrollBar::valueChanged, this, &Desk::followViewportPage);
         pagesView->installEventFilter(this); pagesView->viewport()->installEventFilter(this); pagesView->viewport()->setFocusPolicy(Qt::StrongFocus);
         pagesView->viewport()->setAttribute(Qt::WA_AcceptTouchEvents, false);
         pagesView->viewport()->setCursor(Qt::OpenHandCursor); pagesView->viewport()->setMouseTracking(true);

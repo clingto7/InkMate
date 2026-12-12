@@ -24,6 +24,7 @@ static Paper *paper(Desk &desk) {
 }
 
 int main(int argc, char **argv) {
+    QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     QApplication app(argc, argv);
     QTemporaryDir settingsDir;
     QTemporaryDir recoveryDir;
@@ -93,18 +94,39 @@ int main(int argc, char **argv) {
         verify(paper(desk)->tool == Tool::Pen && penAction->isChecked() && activations == 2,
                "toolbar click selects and marks pen through the same QAction once");
 
-        if (auto *addPage=action(desk,"添加下一页")) addPage->trigger();
+        action(desk,"添加下一页")->trigger();
         app.processEvents();
         Paper *secondPage=nullptr;
         for(auto *widget:desk.findChildren<QWidget*>())
             if(auto *canvas=dynamic_cast<Paper*>(widget); canvas && canvas!=paper(desk)) secondPage=canvas;
         verify(secondPage,"notebook UI creates a second page for shortcut routing");
-        QFocusEvent focus(QEvent::FocusIn); QApplication::sendEvent(secondPage,&focus);
+        secondPage->setFocus(Qt::OtherFocusReason);
         if(auto *marker=action(desk,"荧光笔")) marker->trigger();
+        desk.windowHandle()->requestActivate();
+        verify(QTest::qWaitForWindowActive(&desk), "notebook receives keyboard input on the new page");
         QTest::keyClick(desk.windowHandle(),Qt::Key_F6);
         app.processEvents();
         verify(secondPage->tool==Tool::Pen && paper(desk)->tool==Tool::Pen,
                "rebound shortcut updates the active page tool across the notebook");
+
+        auto *menu=desk.findChild<QMenu *>("notebookMenu");
+        QTest::keyClick(desk.windowHandle(),Qt::Key_F4);
+        verify(menu && menu->isVisible(),"F4 opens the notebook menu");
+        QTest::keyClick(menu,Qt::Key_Escape);
+        verify(!menu->isVisible(),"Escape dismisses the notebook menu");
+        action(desk,"打开笔记菜单")->trigger();
+        QAction *append=action(desk,"添加下一页");
+        const auto tip=menu->actionGeometry(append).center();
+        QPointingDevice pen("test pen",45,QInputDevice::DeviceType::Stylus,QPointingDevice::PointerType::Pen,
+                            QInputDevice::Capability::Position,1,2);
+        for (auto type : {QEvent::TabletPress,QEvent::TabletRelease}) {
+            QTabletEvent tap(type,&pen,tip,menu->mapToGlobal(tip),.4,0,0,0,0,0,{},Qt::LeftButton,
+                             type==QEvent::TabletPress ? Qt::LeftButton : Qt::NoButton);
+            QApplication::sendEvent(menu,&tap);
+        }
+        verify(!menu->isVisible(),"a pen tip selects the notebook action and dismisses the menu");
+        verify(desk.findChild<QLabel *>("status")->text().contains("第 3 页 / 3 页"),
+               "selecting append with the pen adds the third page");
     }
 
     {
@@ -115,6 +137,27 @@ int main(int argc, char **argv) {
         verify(penAction && penAction->shortcut().toString(QKeySequence::NativeText) ==
                    QKeySequence("F6").toString(QKeySequence::NativeText),
                "shortcut persists across a fresh application window");
+        QTimer::singleShot(0,[&]{
+            auto *chooser=qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+            verify(chooser,"default folder opens a directory picker");
+            chooser->setDirectory(settingsDir.path());
+            static_cast<QDialog *>(chooser)->accept();
+        });
+        action(reopened,"默认文件夹…")->trigger();
+        verify(QFileInfo(QSettings().value("files/defaultDirectory").toString()).canonicalFilePath()==
+               QFileInfo(settingsDir.path()).canonicalFilePath(),"folder preference was saved");
+        Desk nextLaunch;
+        nextLaunch.show();
+        for (const QString &label: {QString("保存笔记…"),QString("打开笔记…"),QString("导入 PDF 讲义…"),QString("导出批注 PDF…")}) {
+            QTimer::singleShot(0,[&]{
+                auto *chooser=qobject_cast<QFileDialog *>(QApplication::activeModalWidget());
+                verify(chooser && chooser->directory().canonicalPath()==QDir(settingsDir.path()).canonicalPath(),
+                       "document picker uses the chosen folder after restart");
+                chooser->reject();
+            });
+            action(nextLaunch,label)->trigger();
+        }
+        nextLaunch.close();
         reopened.close();
     }
     return 0;
