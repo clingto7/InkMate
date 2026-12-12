@@ -53,6 +53,16 @@ class Desk : public QMainWindow {
     Paper *activePaper = paper;
     QFrame *note = new QFrame(paper);
     QLabel *hint = new QLabel;
+    QLabel *transcript = new QLabel;
+    QWidget *card = new QWidget;
+    QPushButton *marker = new QPushButton;
+    QWidget *sources = new QWidget;
+    QList<QPushButton*> links;
+    QPushButton *pairButton = new QPushButton("跨端接力");
+    QPushButton *syncButton = new QPushButton("刷新同步");
+    QLabel *code = new QLabel;
+    QString expandedCheck;
+    QString foldedQuestion;
     QLabel *status = new QLabel;
     QWidget *discussion = new QWidget;
     QLabel *crop = new QLabel;
@@ -327,7 +337,7 @@ class Desk : public QMainWindow {
     bool installNotebook(const Notebook &candidate, const QString &path, bool recovered) {
         if(candidate.pages.isEmpty()) return false;
         clearCheckpoint();
-        tutor.reset(); visibleAnchors.clear(); trial.resetInk(); delivery->clear();
+        tutor.reset(); expandedCheck.clear(); foldedQuestion.clear(); visibleAnchors.clear(); trial.resetInk(); delivery->clear();
         note->hide(); discussion->hide(); note->setParent(paper);
         activePaper=paper; context->setPaper(paper);
         loadingDocument=true; notebook=candidate; currentFile=path; pageId.clear();
@@ -409,7 +419,7 @@ class Desk : public QMainWindow {
         if(!confirmDiscard()) return;
         const QScopedValueRollback<bool> adjusting(adjustingView, true);
         clearCheckpoint();
-        tutor.reset(); visibleAnchors.clear(); trial.resetInk(); delivery->clear();
+        tutor.reset(); expandedCheck.clear(); foldedQuestion.clear(); visibleAnchors.clear(); trial.resetInk(); delivery->clear();
         note->hide(); discussion->hide(); note->setParent(paper);
         activePaper=paper; context->setPaper(paper);
         while(QLayoutItem *item=pagesLayout->takeAt(0)) {
@@ -599,7 +609,9 @@ protected:
     QAction *shortcutSettingsAction;
     void positionNote() {
         if (!note->isVisible()) return;
-        note->adjustSize();
+        note->layout()->activate();
+        const int preferred=note->layout()->totalHeightForWidth(note->width());
+        note->resize(note->width(), preferred > 0 ? preferred : note->sizeHint().height());
         const auto *viewport=pagesView->viewport();
         const QPoint viewportOrigin=activePaper->mapFromGlobal(viewport->mapToGlobal(QPoint(0,0)));
         QRect visible(viewportOrigin,viewport->size());
@@ -609,7 +621,15 @@ protected:
         const int desiredX=qRound(activePaper->inkArea().right())+15;
         const int x=qBound(minX,desiredX,maxX);
         const int minY=visible.top()+8, maxY=qMax(minY,visible.bottom()-note->height()-8);
-        const int desiredY=qRound(activePaper->selectionBounds().center().y()-note->height()/2);
+        auto bounds=activePaper->selectionBounds();
+        if (bounds.isEmpty()) {
+            if (const auto *a=currentAnchor()) {
+                const auto area=activePaper->inkArea();
+                bounds.moveCenter({area.left()+a->region.center().x()*area.width(),
+                                   area.top()+a->region.center().y()*area.height()});
+            }
+        }
+        const int desiredY=qRound(bounds.center().y()-note->height()/2);
         note->move(x,qBound(minY,desiredY,maxY));
         note->raise();
     }
@@ -649,23 +669,91 @@ protected:
     }
     void displayAnchor(const Annotation &a) {
         const bool waiting = tutor.busy(a);
+        const bool done = a.status == "understood";
+        const bool compact = done ? expandedCheck != a.anchorId : foldedQuestion == a.anchorId;
+        if (compact) discussion->hide();
+        marker->setText(compact ? (done ? "✓" : "?") : (done ? "✓  已理解 · 收起" : "?  页边批注 · 收起"));
+        marker->setAccessibleName(compact ? "展开页边批注" : "收起页边批注");
+        note->setFixedWidth(compact ? 38 : 232);
+        card->setVisible(!compact);
+        QString text = a.correctedText.value_or(a.tentativeText);
+        if (text.isEmpty() && !a.stale) {
+            const auto ocr=context->snapshot()["ocr"].toObject();
+            if (ocr["status"]=="current") {
+                QStringList selected;
+                for (auto line : ocr["lines"].toArray()) {
+                    const auto row=line.toObject();
+                    for (auto id : row["strokeIds"].toArray())
+                        if (a.strokeIds.contains(id.toInt())) { selected << row["text"].toString(); break; }
+                }
+                text=selected.join(" ");
+            }
+        }
+        transcript->setProperty("fullText",text);
+        transcript->setText((a.correctedText ? "已纠正  " : "暂定转写  ") +
+                            (text.isEmpty() ? QString("待确认") : transcript->fontMetrics().elidedText(text,Qt::ElideRight,139)));
+        transcript->setToolTip(Qt::convertFromPlainText(text));
+        sources->setVisible(!a.lectureRefs.isEmpty());
+        for (int i=0;i<links.size();++i) {
+            auto *link=links.at(i);
+            link->setVisible(i<a.lectureRefs.size());
+            if (i>=a.lectureRefs.size()) continue;
+            const auto &ref=a.lectureRefs.at(i);
+            link->setText(QString("第%1页").arg(ref.pageIndex+1));
+            link->setProperty("pdfPage",ref.pageIndex);
+            link->setToolTip(Qt::convertFromPlainText(ref.label+"\n"+ref.snippet));
+        }
+        updatePairing(a);
         QStringList lines;
         if (a.stale) lines << "基于旧笔迹";
         if (waiting) lines << "等待墨伴回复…";
-        else if (a.retryPending) lines << "离线或请求失败 · 待重试";
-        if (a.correctedText || !a.tentativeText.isEmpty()) lines << a.correctedText.value_or(a.tentativeText);
+        else if (a.retryPending) lines << (TutorScheduler::backend().isEmpty()
+            ? "离线 · 请在「笔记」设置后端地址，待重试" : "离线或请求失败 · 待重试");
         if (!a.hint.isEmpty()) lines << a.hint;
         hint->setText(lines.join("\n"));
         retry->setVisible(a.stale || (a.retryPending && !waiting));
         retry->setText(a.stale ? "按新笔迹重审" : a.retryQuestion ? "重试追问" : "重试提示");
         correct->setEnabled(!a.stale);
-        understood->setChecked(a.status == "understood");
+        understood->setChecked(done);
+        understood->setText(done ? "重新打开" : "✓ 已理解");
         send->setEnabled(!waiting && !a.stale);
         question->setReadOnly(waiting && a.retryQuestion);
         if (question->text() != a.draft) question->setText(a.draft);
         note->show();
         positionNote();
         if (discussion->isVisible()) updateThread();
+    }
+    void updatePairing(const Annotation &a) {
+        const auto digits=tutor.pairCode(a);
+        code->setVisible(!digits.isEmpty());
+        code->setText("配对码  " + digits);
+        const bool ready=!a.stale && !tutor.busy(a) && !tutor.syncing(a);
+        pairButton->setText(digits.isEmpty() ? "跨端接力" : "重新配对");
+        pairButton->setEnabled(ready);
+        syncButton->setVisible(!digits.isEmpty());
+        syncButton->setEnabled(ready);
+    }
+    void configureBackend() {
+        const auto overrideUrl=qEnvironmentVariable("INKMATE_BACKEND_URL").trimmed();
+        if (!overrideUrl.isEmpty()) {
+            QMessageBox::information(this,"后端地址","当前由 INKMATE_BACKEND_URL 指定。清除该环境变量后可使用应用设置。");
+            return;
+        }
+        bool ok=false;
+        QString url=QInputDialog::getText(this,"后端地址",
+            "受信任的 HTTPS 服务或本机 HTTP 地址，留空即可离线。\n联机求助会发送当前页图、选区和相关讨论，首次索引还会发送讲义全文。",
+            QLineEdit::Normal,TutorScheduler::backend(),&ok).trimmed();
+        if (!ok) return;
+        while (url.endsWith('/')) url.chop(1);
+        if (!url.isEmpty() && !TutorScheduler::validBackend(url)) {
+            QMessageBox::warning(this,"地址无效","请输入 HTTPS 地址或 http://127.0.0.1:8787 这样的本机地址。");
+            return;
+        }
+        if (url==TutorScheduler::backend()) return;
+        QSettings().setValue("tutor/backend",url);
+        tutor.reset();
+        if (const auto *a=currentAnchor()) displayAnchor(*a);
+        notice(url.isEmpty() ? "已切换离线模式" : "后端地址已保存，待发送内容请手动重试");
     }
     void restoreAnchor() {
         if (!visibleAnchors.contains(pageId))
@@ -860,6 +948,10 @@ public:
             QToolButton:checked, QPushButton#ask { background: #275b4d; color: white; }
             QToolButton:hover { background: #d3e2d7; color: #233d36; }
             QFrame#note { background: #e5efe3; border: 1px solid #bdd1be; border-radius: 7px; }
+            QFrame#note QPushButton { padding: 4px 6px; background: #f7fbf5; }
+            QFrame#note QPushButton#ask, QFrame#note QPushButton#anchorMarker { background: #275b4d; color: white; }
+            QFrame#note QPushButton#lectureRef { background: transparent; color: #175c50; padding: 2px; text-decoration: underline; }
+            QFrame#note QPushButton:disabled { color: #819087; }
             QFrame#note QLabel, QWidget#thread QLabel, QLabel#docTitle, QLabel#status { color: #294b40; }
             QWidget#thread { background: #f7f8f2; border-radius: 8px; }
             QTextEdit, QLineEdit { background: #fffdf8; color: #263d35; border: 1px solid #ccd5c8; padding: 6px; }
@@ -1017,6 +1109,10 @@ public:
         documentMenu->addSeparator();
         documentMenu->addAction(shortcutSettingsAction);
         documentMenu->addAction(folder);
+        auto *backendAction=toolsMenu->addAction("后端地址…");
+        backendAction->setObjectName("configureBackend");
+        documentMenu->addAction(backendAction);
+        connect(backendAction,&QAction::triggered,this,&Desk::configureBackend);
         setupTrial(documentMenu);
         auto *anchors = toolsMenu->addMenu("本页批注");
         connect(anchors, &QMenu::aboutToShow, this, [this,anchors]{
@@ -1065,10 +1161,54 @@ public:
         buildInfo->setTextInteractionFlags(Qt::TextSelectableByMouse);
         column->addWidget(buildInfo);
 
-        note->setObjectName("note"); note->setFixedWidth(182);
-        auto margin=new QVBoxLayout(note);
-        margin->addWidget(new QLabel("页边批注"));
-        hint->setTextFormat(Qt::PlainText); hint->setWordWrap(true); margin->addWidget(hint);
+        note->setObjectName("note");
+        auto *outer=new QVBoxLayout(note);
+        outer->setContentsMargins(4,4,4,4); outer->setSpacing(2);
+        marker->setObjectName("anchorMarker");
+        outer->addWidget(marker); outer->addWidget(card);
+        auto *margin=new QVBoxLayout(card);
+        margin->setContentsMargins(5,4,5,4); margin->setSpacing(5);
+        transcript->setObjectName("transcript");
+        transcript->setTextFormat(Qt::PlainText);
+        transcript->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+        margin->addWidget(transcript);
+        margin->addWidget(correct);
+        hint->setTextFormat(Qt::PlainText); hint->setWordWrap(true);
+        hint->setSizePolicy(QSizePolicy::Ignored,QSizePolicy::Preferred);
+        margin->addWidget(hint);
+        auto *refs=new QHBoxLayout(sources);
+        refs->setContentsMargins(0,0,0,0);
+        refs->setSpacing(2);
+        refs->addWidget(new QLabel("讲义出处"));
+        for (int i=0;i<3;++i) {
+            auto *link=new QPushButton;
+            link->setObjectName("lectureRef");
+            links.append(link); refs->addWidget(link);
+            connect(link,&QPushButton::clicked,this,[this,link]{
+                const int source=link->property("pdfPage").toInt();
+                for (const auto &page : std::as_const(notebook.pages)) {
+                    if (page.sourcePdfPage!=source) continue;
+                    const auto target=page.id;
+                    if (target==pageId) scrollPageIntoView(activePaper);
+                    else activatePage(target);
+                    notice(QString("讲义第 %1 页").arg(source+1));
+                    return;
+                }
+                notice("本笔记中没有该讲义页");
+            });
+        }
+        margin->addWidget(sources);
+        connect(marker,&QPushButton::clicked,this,[this]{
+            if (auto *a=currentAnchor()) {
+                if (a->status=="understood") expandedCheck=card->isVisible() ? QString() : a->anchorId;
+                else foldedQuestion=card->isVisible() ? a->anchorId : QString();
+                displayAnchor(*a);
+            }
+        });
+        tutor.pairingChanged=[this](QString id,QString message){
+            if (auto *a=currentAnchor(); a && a->anchorId==id) { updatePairing(*a); positionNote(); }
+            notice(message);
+        };
         tutor.changed = [this](const Annotation &a){
             scheduleCheckpoint();
             if (a.pageId == pageId && visibleAnchors.value(pageId) == a.anchorId) displayAnchor(a);
@@ -1083,7 +1223,7 @@ public:
         correct->setObjectName("correctTutor");
         understood->setObjectName("markUnderstood");
         understood->setCheckable(true);
-        margin->addWidget(retry); margin->addWidget(correct); margin->addWidget(understood);
+        margin->addWidget(retry);
         connect(retry,&QPushButton::clicked,this,[this]{
             auto *a = currentAnchor();
             if (!a) return;
@@ -1105,21 +1245,43 @@ public:
             const auto id = selected->anchorId;
             bool ok = false;
             const auto text = QInputDialog::getText(this,"纠正误读","正确的转写",QLineEdit::Normal,
-                                     selected->correctedText.value_or(selected->tentativeText),&ok).trimmed();
+                                     transcript->property("fullText").toString(),&ok).trimmed();
             auto *a = currentAnchor();
             if (!ok || text.isEmpty() || !a || a->anchorId != id || a->stale) return;
             a->correctedText = text;
+            a->status = "open";
+            expandedCheck.clear();
             trial.observe(TrialLog::Correction);
             tutor.request(*a,*activePaper,context->snapshot());
         });
         connect(understood,&QPushButton::clicked,this,[this](bool checked){
             if (auto *a = currentAnchor()) {
                 a->status = checked ? "understood" : "open";
+                expandedCheck.clear(); foldedQuestion.clear();
                 if (checked) trial.observe(TrialLog::Understood);
+                displayAnchor(*a);
                 scheduleCheckpoint();
             }
         });
-        auto ask=new QPushButton("问墨伴"); ask->setObjectName("ask"); margin->addWidget(ask);
+        auto ask=new QPushButton("问墨伴"); ask->setObjectName("ask");
+        auto *actions=new QHBoxLayout;
+        actions->addWidget(ask); actions->addWidget(understood);
+        margin->addLayout(actions);
+        code->setObjectName("pairCode");
+        code->setAlignment(Qt::AlignCenter);
+        code->setStyleSheet("font-weight:bold; letter-spacing:2px");
+        code->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        margin->addWidget(code);
+        auto *handoff=new QHBoxLayout;
+        pairButton->setObjectName("pairAnchor"); syncButton->setObjectName("syncAnchor");
+        handoff->addWidget(pairButton); handoff->addWidget(syncButton);
+        margin->addLayout(handoff);
+        connect(pairButton,&QPushButton::clicked,this,[this]{
+            if (auto *a=currentAnchor()) tutor.pair(*a,*activePaper,context->snapshot());
+        });
+        connect(syncButton,&QPushButton::clicked,this,[this]{
+            if (auto *a=currentAnchor()) tutor.sync(*a);
+        });
         connect(ask,&QPushButton::clicked,this,[this]{showThread();}); note->hide();
 
         discussion->setObjectName("thread"); discussion->setFixedWidth(255); body->addWidget(discussion);

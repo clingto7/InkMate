@@ -6,6 +6,7 @@
 #include <QSignalBlocker>
 
 #include <QtTest>
+#include <QNetworkReply>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QNetworkProxy>
@@ -369,6 +370,8 @@ static int verifyTrial(QApplication &app) {
     return 0;
 }
 
+#include "tutor_card.h"
+
 int main(int argc, char **argv) {
     QCoreApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     QApplication app(argc, argv);
@@ -380,6 +383,11 @@ int main(int argc, char **argv) {
     verify(recoveryDir.isValid(), "navigation recovery directory is isolated");
     qputenv("INKMATE_RECOVERY_DIR", QDir(recoveryDir.path()).filePath("recovery").toLocal8Bit());
     if(argc>1 && QByteArray(argv[1])=="--verify-view-navigation") return verifyViewNavigation(app);
+    if (app.arguments().contains("--verify-card") || app.arguments().contains("--verify-card-http")) {
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat,QSettings::UserScope,settingsDir.path());
+        return verifyCard(app,app.arguments().contains("--verify-card-http"));
+    }
     if (app.arguments().contains("--verify-tutor")) return verifyTutor(app);
     if (app.arguments().contains("--verify-trial")) return verifyTrial(app);
     auto blankNotebook=Notebook::create();

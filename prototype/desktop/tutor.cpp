@@ -1,4 +1,5 @@
 #include "tutor.h"
+#include "pdfdocument.h"
 #include <QNetworkReply>
 #include <QHostAddress>
 #include <limits>
@@ -55,6 +56,10 @@ TutorScheduler::TutorScheduler(Notebook &book, Transport send)
 void TutorScheduler::reset() {
     ++epoch;
     pending.clear();
+    sessions.clear();
+    exchanges.clear();
+    indexed.clear();
+    indexing.clear();
 }
 
 bool TutorScheduler::retarget(Annotation &a, const QList<Stroke> &ink) {
@@ -103,23 +108,39 @@ void TutorScheduler::request(Annotation &a, Paper &canvas, const QJsonObject &sn
     auto complete = [self = QPointer<TutorScheduler>(this), ticket](QJsonObject result) {
         if (self) self->finish(ticket, result);
     };
-    QString base = qEnvironmentVariable("INKMATE_BACKEND_URL").trimmed();
-    while (base.endsWith('/')) base.chop(1);
-    const QString route = question.isEmpty() ? "/api/v1/tutor/margin-note" : "/api/v1/tutor/discuss";
-    const QUrl url(base + route);
-    const bool local = url.host() == "localhost" || QHostAddress(url.host()).isLoopback();
-    if (!transport && (url.host().isEmpty() || !url.isValid() ||
-        (url.scheme() != "https" && !(local && url.scheme() == "http")))) {
-        complete({});
-        return;
-    }
+    const auto base = backend();
+    if (!transport && !validBackend(base)) return complete({});
     const auto body = payload(notebook, a, canvas, snapshot, question);
-    if (transport) return transport(route, body, complete);
-    QNetworkRequest req(url);
+    const QString route = question.isEmpty() ? "/api/v1/tutor/margin-note" : "/api/v1/tutor/discuss";
+    ensureLecture(base, body["pdfSha256"].toString(), [this, base, ticket, route, body, complete](bool ok) {
+        if (ticket.epoch != epoch || pending.value(ticket.anchor) != ticket.version) return;
+        if (!ok) return complete({});
+        http(base, route, body, complete);
+    });
+}
+
+QString TutorScheduler::backend() {
+    QString base = qEnvironmentVariable("INKMATE_BACKEND_URL").trimmed();
+    if (base.isEmpty()) base = QSettings().value("tutor/backend").toString().trimmed();
+    while (base.endsWith('/')) base.chop(1);
+    return base;
+}
+
+bool TutorScheduler::validBackend(const QString &address) {
+    const QUrl url(address, QUrl::StrictMode);
+    const bool local = url.host() == "localhost" || QHostAddress(url.host()).isLoopback();
+    return url.isValid() && !url.host().isEmpty() && url.userInfo().isEmpty() &&
+        !url.hasFragment() && !url.hasQuery() && (url.scheme()=="https" || (local && url.scheme()=="http"));
+}
+
+void TutorScheduler::http(QString base, QString route, std::optional<QJsonObject> body, Completion complete) {
+    if (transport) return transport(route, body.value_or(QJsonObject{}), complete);
+    if (!validBackend(base) || base != backend()) return complete({});
+    QNetworkRequest req(QUrl(base + route));
     req.setTransferTimeout(45000);
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
     req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
-    auto *reply = network.post(req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    auto *reply = body ? network.post(req, QJsonDocument(*body).toJson(QJsonDocument::Compact)) : network.get(req);
     connect(reply, &QNetworkReply::finished, this, [reply, complete]{
         reply->deleteLater();
         const bool ok = !reply->error() && reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() == 200;
@@ -162,4 +183,133 @@ void TutorScheduler::finish(const Ticket &t, const QJsonObject &response) {
         if (changed) changed(a);
         return;
     }
+}
+
+void TutorScheduler::ensureLecture(QString base, QString hash, Ready done) {
+    const QString key = base + "/" + hash;
+    if (hash.isEmpty() || indexed.contains(key)) return done(true);
+    indexing[key].append(std::move(done));
+    if (indexing[key].size() > 1) return;
+    const auto generation = epoch;
+    const auto finishIndex = [this, generation, key](bool ok) {
+        if (generation != epoch) return;
+        if (ok) indexed.insert(key);
+        const auto callbacks = indexing.take(key);
+        for (const auto &callback : callbacks) callback(ok);
+    };
+    const QString route = "/api/v1/lectures/" + hash;
+    http(base,route,std::nullopt,[this,base,hash,route,generation,finishIndex](QJsonObject result){
+        if (generation != epoch) return;
+        if (result["pdfSha256"] != hash || !result["indexed"].isBool()) return finishIndex(false);
+        if (result["indexed"].toBool()) return finishIndex(true);
+        PdfDocument::extractText(this,notebook.embeddedPdf,
+            [this,base,hash,route,generation,finishIndex](QJsonArray pages,QString error){
+                if (generation != epoch) return;
+                if (!error.isEmpty() || pages.isEmpty()) return finishIndex(false);
+                // No text layer: preserve image-based tutoring without creating an empty index.
+                bool hasText = false;
+                for (auto page : std::as_const(pages))
+                    if (!page.toObject()["text"].toString().trimmed().isEmpty()) { hasText=true; break; }
+                if (!hasText) return finishIndex(true);
+                http(base,route+"/index",QJsonObject{{"title",notebook.title},{"pages",pages}},
+                     [finishIndex,hash,count=pages.size()](QJsonObject response){
+                         finishIndex(response["pdfSha256"] == hash && response["indexed"].toBool() &&
+                                     response["pageCount"].toInt() == count);
+                     });
+            });
+    });
+}
+
+Annotation *TutorScheduler::unchanged(const Ticket &t) {
+    if (t.epoch != epoch || notebook.id != t.book) return nullptr;
+    for (auto &a : notebook.annotations) {
+        if (a.pageId != t.page || a.anchorId != t.anchor || a.requestVersion != t.version ||
+            a.anchorHash != t.hash || a.stale || busy(a)) continue;
+        for (const auto &page : std::as_const(notebook.pages))
+            if (page.id == t.page && Annotation::geometryHash(page.strokes,a.strokeIds)==t.hash) return &a;
+    }
+    return nullptr;
+}
+
+QString TutorScheduler::pairCode(const Annotation &a) const {
+    const auto session = sessions.value(a.anchorId);
+    if (session.version != a.requestVersion || session.hash != a.anchorHash || session.base != backend() ||
+        session.status != a.status || a.stale) return {};
+    return session.code;
+}
+
+void TutorScheduler::pair(const Annotation &a, Paper &canvas, const QJsonObject &snapshot) {
+    const auto base = backend();
+    if (!transport && !validBackend(base)) return pairingChanged(a.anchorId,"离线 · 请先设置后端地址");
+    const Ticket t{epoch, notebook.id, a.pageId, a.anchorId, a.anchorHash, a.requestVersion, {}};
+    if (syncing(a)) return;
+    if (a.pageId != canvas.property("pageId").toString() || !unchanged(t))
+        return pairingChanged(a.anchorId,"请先确认当前笔迹");
+    const auto data = payload(notebook,a,canvas,snapshot,{});
+    QJsonObject body{{"notebookId",notebook.id},{"title",notebook.title}};
+    for (auto key : {"pdfSha256","sourcePdfPage","contextImageBase64","cropImageBase64","ocrLines"})
+        if (data.contains(key)) body[key] = data[key];
+    // Allow-list the shared snapshot. Never send desktop drafts or local retry state.
+    const auto stored = a.toJson();
+    QJsonObject anchor;
+    for (auto key : {"anchorId","pageId","strokeIds","anchorHash","requestVersion","status","stale",
+                     "tentativeText","correctedText","hint","lectureRefs","messages"})
+        anchor[key] = stored[key];
+    body["activeAnchor"] = anchor;
+    exchanges.insert(t.anchor);
+    const auto status = a.status;
+    pairingChanged(t.anchor,"正在生成配对码…");
+    auto receive = [this,t,base,status](QJsonObject reply){
+        if (epoch != t.epoch) return;
+        exchanges.remove(t.anchor);
+        const auto code = reply["pairCode"].toString();
+        const auto *local = unchanged(t);
+        if (!local || local->status != status || base != backend())
+            return pairingChanged(t.anchor,"本地已有更改，请重新配对");
+        static const QRegularExpression digits("^[0-9]{6}$");
+        if (!digits.match(code).hasMatch() || reply["sessionId"].toString().isEmpty() || reply["revision"].toInt()<1)
+            return pairingChanged(t.anchor,"配对失败，请检查连接后重试");
+        sessions[t.anchor] = {base,code,reply["sessionId"].toString(),t.hash,status,reply["revision"].toInt(),t.version};
+        pairingChanged(t.anchor,"配对码已生成，仅分享给自己的设备");
+    };
+    ensureLecture(base,data["pdfSha256"].toString(),[this,t,base,body,receive](bool ok){
+        if (t.epoch != epoch) return;
+        if (!ok || !unchanged(t)) return receive({});
+        http(base,"/api/v1/sessions/pair",body,receive);
+    });
+}
+
+void TutorScheduler::sync(const Annotation &a) {
+    if (syncing(a) || busy(a) || pairCode(a).isEmpty()) return;
+    const Ticket t{epoch,notebook.id,a.pageId,a.anchorId,a.anchorHash,a.requestVersion,{}};
+    const auto session = sessions.value(t.anchor);
+    exchanges.insert(t.anchor);
+    pairingChanged(t.anchor,"正在同步…");
+    http(session.base,"/api/v1/sessions/"+session.code,std::nullopt,[this,t,session](QJsonObject reply){
+        if (t.epoch != epoch) return;
+        exchanges.remove(t.anchor);
+        auto *local = unchanged(t);
+        if (!local || pairCode(*local) != session.code)
+            return pairingChanged(t.anchor,"本地已有更改，未覆盖，请重新配对");
+        const auto revision = reply["revision"].toInt();
+        if (reply["sessionId"]!=session.id || reply["pairCode"]!=session.code ||
+            reply["notebookId"]!=t.book || revision<session.revision)
+            return pairingChanged(t.anchor,"同步失败，请检查连接或重新配对");
+        if (revision==session.revision) return pairingChanged(t.anchor,"已是最新");
+        const auto remote = Annotation::fromJson(reply["activeAnchor"].toObject());
+        if (!remote || remote->anchorId!=t.anchor || remote->pageId!=t.page || remote->anchorHash!=t.hash ||
+            remote->strokeIds!=local->strokeIds || remote->requestVersion<t.version || remote->stale)
+            return pairingChanged(t.anchor,"快照不匹配，已保留本地内容");
+        const auto draft = local->draft;
+        const auto region = local->region;
+        *local = *remote;
+        local->draft = draft;
+        local->region = region;
+        auto &current = sessions[t.anchor];
+        current.revision = revision;
+        current.version = local->requestVersion;
+        current.status = local->status;
+        if (changed) changed(*local);
+        pairingChanged(t.anchor,"已同步接力内容");
+    });
 }
