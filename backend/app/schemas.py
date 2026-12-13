@@ -53,7 +53,7 @@ class TutorMarginNoteRequest(BaseModel):
     notebookId: str
     pageId: str
     anchorId: str
-    strokeIds: list[int] = Field(min_length=1)
+    strokeIds: list[int] = Field(default_factory=list)
     anchorHash: str
     requestVersion: int = Field(ge=1)
     pdfSha256: str | None = None
@@ -99,7 +99,7 @@ class TutorDiscussResponse(BaseModel):
 class ActiveAnchorSnapshot(BaseModel):
     anchorId: str
     pageId: str
-    strokeIds: list[int] = Field(min_length=1)
+    strokeIds: list[int] = Field(default_factory=list)
     anchorHash: str
     requestVersion: int = Field(default=1, ge=1)
     status: Literal["open", "understood"] = "open"

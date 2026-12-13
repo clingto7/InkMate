@@ -135,3 +135,43 @@ def test_margin_note_and_discuss_echo_anchor_and_use_correction(tmp_path: Path) 
     assert d_data["requestVersion"] == 3
     assert "为什么分子是 P(H0)？" in d_data["reply"]
     assert d_data["lectureRefs"]
+
+
+def test_pdf_region_lasso_accepts_empty_stroke_ids(tmp_path: Path) -> None:
+    client = _build_client(tmp_path)
+    margin = client.post(
+        "/api/v1/tutor/margin-note",
+        json={
+            "notebookId": "nb-pdf",
+            "pageId": "page-1",
+            "anchorId": "anchor-pdf-1",
+            "strokeIds": [],
+            "anchorHash": "b" * 64,
+            "requestVersion": 1,
+            "pdfSha256": EST3306_SHA256,
+            "sourcePdfPage": 13,
+            "cropImageBase64": "Q1JPUA==",
+            "ocrLines": [],
+        },
+    )
+    assert margin.status_code == 200
+    assert margin.json()["tentativeText"] == "PDF 讲义选区"
+
+    discuss = client.post(
+        "/api/v1/tutor/discuss",
+        json={
+            "notebookId": "nb-pdf",
+            "pageId": "page-1",
+            "anchorId": "anchor-pdf-1",
+            "strokeIds": [],
+            "anchorHash": "b" * 64,
+            "requestVersion": 2,
+            "pdfSha256": EST3306_SHA256,
+            "sourcePdfPage": 13,
+            "cropImageBase64": "Q1JPUA==",
+            "ocrLines": [],
+            "question": "这里为什么采用最大后验准则？",
+        },
+    )
+    assert discuss.status_code == 200
+    assert "最大后验准则" in discuss.json()["reply"]

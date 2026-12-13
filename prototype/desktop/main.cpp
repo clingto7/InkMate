@@ -356,7 +356,7 @@ class Desk : public QMainWindow {
                 paper->pageMillimeters=page.millimeters; paper->paperStyle=page.paper; paper->gridSpacing=page.gridSpacing;
                 paper->ruledSpacing=page.ruledSpacing; paper->ruledWidth=page.ruledWidth; paper->ruledLength=page.ruledLength;
                 paper->sourcePagePng=page.sourcePagePng; paper->sourcePageCacheKey=page.sourcePageCacheKey;
-                paper->selection.clear(); paper->setStrokes(page.strokes); paper->setDisplaySize({900,760}); pagesLayout->addWidget(paper);
+                paper->selection.clear(); paper->selectedRegion = {}; paper->setStrokes(page.strokes); paper->setDisplaySize({900,760}); pagesLayout->addWidget(paper);
             } else addPageWidget(page);
         }
         loadingDocument=false; dirty=recovered;
@@ -433,7 +433,7 @@ class Desk : public QMainWindow {
         paper->pageMillimeters={297,210}; paper->paperStyle="blank"; paper->gridSpacing=8;
         paper->ruledSpacing=8; paper->ruledWidth=.3; paper->ruledLength=FullPaperWidth;
         paper->sourcePagePng.clear(); paper->sourcePageCacheKey.clear();
-        paper->selection.clear(); paper->setStrokes({}); paper->setDisplaySize({900,760}); pagesLayout->addWidget(paper); fitPages();
+        paper->selection.clear(); paper->selectedRegion = {}; paper->setStrokes({}); paper->setDisplaySize({900,760}); pagesLayout->addWidget(paper); fitPages();
         dirty=false; setWindowTitle("墨伴 · 独立笔记"); context->setPaper(paper); refresh(); scrollPageIntoView(paper);
     }
     void openNotebook() {
@@ -492,7 +492,7 @@ class Desk : public QMainWindow {
             }
             if(canvas==activePaper) refresh();
         };
-        canvas->inkChanged=[this,canvas]{ scheduleCheckpoint(); if(canvas==activePaper) context->inkChanged(); };
+        canvas->inkChanged=[this,canvas]{ refreshStaleAnchors(canvas); scheduleCheckpoint(); if(canvas==activePaper) context->inkChanged(); };
         canvas->trialEvent=paper->trialEvent;
         canvas->paletteRequested=paper->paletteRequested;
         canvas->installEventFilter(this);
@@ -534,7 +534,7 @@ class Desk : public QMainWindow {
         Paper *canvas=paper;
         for(auto *widget:pagesContainer->findChildren<QWidget*>()) if(auto *candidate=dynamic_cast<Paper*>(widget)) if(candidate->property("pageId").toString()==id) {canvas=candidate;break;}
         if(activePaper==canvas) return;
-        if(activePaper) { activePaper->selection.clear(); activePaper->update(); }
+        if(activePaper) { activePaper->selection.clear(); activePaper->selectedRegion = {}; activePaper->update(); }
         trial.resetInk();
         activePaper=canvas; pageId=id;
         if(activePaper->tool==Tool::Pen || activePaper->tool==Tool::Marker) brushes->setTool(activePaper->tool);
@@ -637,8 +637,11 @@ protected:
     }
     void refresh() {
         int index=1; for(int i=0;i<notebook.pages.size();++i) if(notebook.pages[i].id==pageId) index=i+1;
-        status->setText(QString("%1     ·     第 %2 页 / %3 页     ·     %4 笔     ·     圈中 %5 笔")
-            .arg(activePaper->inputStatus).arg(index).arg(notebook.pages.size()).arg(activePaper->strokes.size()).arg(activePaper->selection.size()));
+        const QString suffix = activePaper->selection.isEmpty() && activePaper->selectedRegion.isValid()
+            ? QStringLiteral("已框选讲义区域")
+            : QString("圈中 %1 笔").arg(activePaper->selection.size());
+        status->setText(QString("%1     ·     第 %2 页 / %3 页     ·     %4 笔     ·     %5")
+            .arg(activePaper->inputStatus).arg(index).arg(notebook.pages.size()).arg(activePaper->strokes.size()).arg(suffix));
         previousPage->setEnabled(index > 1);
         nextPage->setEnabled(index < notebook.pages.size());
         if(toolStatus) {
@@ -692,7 +695,9 @@ protected:
             }
         }
         transcript->setProperty("fullText",text);
-        transcript->setText((a.correctedText ? "已纠正  " : "暂定转写  ") +
+        const QString prefix = a.correctedText ? QStringLiteral("已纠正  ")
+            : (a.strokeIds.isEmpty() && a.region.isValid()) ? QStringLiteral("讲义选区  ") : QStringLiteral("暂定转写  ");
+        transcript->setText(prefix +
                             (text.isEmpty() ? QString("待确认") : transcript->fontMetrics().elidedText(text,Qt::ElideRight,139)));
         transcript->setToolTip(Qt::convertFromPlainText(text));
         sources->setVisible(!a.lectureRefs.isEmpty());
@@ -768,12 +773,29 @@ protected:
         ProviderDialog dialog(url, this);
         dialog.exec();
     }
+    void refreshStaleAnchors(Paper *canvas) {
+        if (!canvas) return;
+        const auto targetPageId = canvas->property("pageId").toString();
+        for (auto &a : notebook.annotations) {
+            if (a.pageId != targetPageId || a.stale || a.strokeIds.isEmpty()) continue;
+            if (Annotation::geometryHash(canvas->strokes, a.strokeIds) == a.anchorHash) continue;
+            a.stale = true;
+            if (canvas == activePaper && visibleAnchors.value(pageId) == a.anchorId)
+                displayAnchor(a);
+        }
+    }
     void restoreAnchor() {
         if (!visibleAnchors.contains(pageId))
             for (const auto &a : std::as_const(notebook.annotations))
                 if (a.pageId == pageId) visibleAnchors[pageId] = a.anchorId;
         if (auto *a = currentAnchor()) {
-            activePaper->selection = a->stale ? QList<int>{} : a->strokeIds;
+            if (a->strokeIds.isEmpty() && a->region.isValid()) {
+                activePaper->selection.clear();
+                activePaper->selectedRegion = a->region;
+            } else {
+                activePaper->selectedRegion = {};
+                activePaper->selection = a->stale ? QList<int>{} : a->strokeIds;
+            }
             activePaper->update();
             displayAnchor(*a);
         }
@@ -781,13 +803,38 @@ protected:
     void selectionChanged(Paper *canvas) {
         if (canvas != activePaper) return;
         discussion->hide();
-        if (canvas->selection.isEmpty()) { note->hide(); return; }
-        auto ids = canvas->selection;
-        std::sort(ids.begin(), ids.end());
-        const auto hash = Annotation::geometryHash(canvas->strokes, ids);
+        const bool hasPdfRegion = canvas->selection.isEmpty() && canvas->selectedRegion.isValid() &&
+            canvas->selectedRegion.width() > 0 && canvas->selectedRegion.height() > 0;
+        if (canvas->selection.isEmpty() && !hasPdfRegion) { note->hide(); return; }
+        if (!canvas->selection.isEmpty()) {
+            auto ids = canvas->selection;
+            std::sort(ids.begin(), ids.end());
+            const auto hash = Annotation::geometryHash(canvas->strokes, ids);
+            if (hash.isEmpty()) return;
+            for (auto &a : notebook.annotations) {
+                if (a.pageId == pageId && a.strokeIds == ids && a.anchorHash == hash && !a.stale) {
+                    visibleAnchors[pageId] = a.anchorId;
+                    displayAnchor(a);
+                    return;
+                }
+            }
+            Annotation a;
+            a.anchorId = freshId();
+            a.pageId = pageId;
+            a.strokeIds = ids;
+            a.anchorHash = hash;
+            for (const auto &stroke : std::as_const(canvas->strokes))
+                if (ids.contains(stroke.id)) a.region |= inkBounds(stroke);
+            visibleAnchors[pageId] = a.anchorId;
+            notebook.annotations.append(a);
+            tutor.request(notebook.annotations.last(), *canvas, context->snapshot(), {}, true);
+            return;
+        }
+        const int sourcePdfPage = canvas->property("sourcePdfPage").toInt();
+        const auto hash = Annotation::regionHash(sourcePdfPage, canvas->selectedRegion);
         if (hash.isEmpty()) return;
         for (auto &a : notebook.annotations) {
-            if (a.pageId == pageId && a.strokeIds == ids && a.anchorHash == hash && !a.stale) {
+            if (a.pageId == pageId && a.strokeIds.isEmpty() && a.anchorHash == hash && !a.stale) {
                 visibleAnchors[pageId] = a.anchorId;
                 displayAnchor(a);
                 return;
@@ -796,10 +843,8 @@ protected:
         Annotation a;
         a.anchorId = freshId();
         a.pageId = pageId;
-        a.strokeIds = ids;
+        a.region = canvas->selectedRegion;
         a.anchorHash = hash;
-        for (const auto &stroke : std::as_const(canvas->strokes))
-            if (ids.contains(stroke.id)) a.region |= inkBounds(stroke);
         visibleAnchors[pageId] = a.anchorId;
         notebook.annotations.append(a);
         tutor.request(notebook.annotations.last(), *canvas, context->snapshot(), {}, true);
@@ -819,7 +864,9 @@ protected:
         if (!a) return;
         crop->clear();
         if (!a->stale) {
-            const auto image = activePaper->strokeImage(a->strokeIds);
+            const auto image = a->strokeIds.isEmpty()
+                ? activePaper->regionImage(a->region)
+                : activePaper->strokeImage(a->strokeIds);
             crop->setPixmap(QPixmap::fromImage(image).scaled(220,70,Qt::KeepAspectRatio,Qt::SmoothTransformation));
         }
         discussion->show();
@@ -851,7 +898,11 @@ protected:
                 }
                 const auto dir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/trials";
                 if (!trial.start(dir)) { notice("无法保存试写记录"); toggle->setChecked(false); return; }
-            } else trial.stop();
+            } else {
+                trial.stop();
+                if (QFileInfo::exists(trial.path()))
+                    notice("试写记录已停止，可在「笔记 > 导出试写记录…」保存 JSONL");
+            }
             recording->setVisible(enabled);
             exportLog->setEnabled(!enabled && QFileInfo::exists(trial.path()));
             for (auto *w : pagesContainer->findChildren<QWidget*>())
@@ -1331,7 +1382,7 @@ public:
         paper->setProperty("pageId",pageId);
         paper->setProperty("sourcePdfPage",-1);
         paper->changed=[this]{capturePage(); if(activePaper==paper) refresh();};
-        paper->inkChanged=[this]{scheduleCheckpoint(); context->inkChanged();};
+        paper->inkChanged=[this]{refreshStaleAnchors(paper); scheduleCheckpoint(); context->inkChanged();};
         context->statusChanged=[this]{refresh();};
         paper->selected=[this]{ selectionChanged(paper); };
         paper->installEventFilter(this);

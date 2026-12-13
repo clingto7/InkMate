@@ -72,6 +72,7 @@ public:
     QByteArray sourcePagePng;
     QString sourcePageCacheKey;
     QList<int> selection;
+    QRectF selectedRegion;
     QString inputStatus = "等待输入";
     void apply(QEvent::Type phase, QPointF pos, Sample sample, bool eraser);
     void undo();
@@ -80,6 +81,7 @@ public:
     QRectF selectionBounds() const;
     QJsonArray readStrokes(const QList<int> &ids) const;
     QImage strokeImage(const QList<int> &ids) const;
+    QImage regionImage(const QRectF &normalizedRegion) const;
     void paintForExport(QPainter &painter, const QRectF &target) const;
     int activeStrokeId() const {
         return down && (gestureTool==Tool::Pen || gestureTool==Tool::Marker) ? strokes.last().id : 0;

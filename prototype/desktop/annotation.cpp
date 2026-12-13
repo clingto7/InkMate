@@ -21,6 +21,15 @@ QString Annotation::geometryHash(const QList<Stroke> &strokes, const QList<int> 
     return QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
 }
 
+QString Annotation::regionHash(int sourcePdfPage, const QRectF &region) {
+    if (!region.isValid()) return {};
+    const QJsonArray spec{"pdf-region", sourcePdfPage, qRound(region.x() * 10000),
+                          qRound(region.y() * 10000), qRound(region.width() * 10000),
+                          qRound(region.height() * 10000)};
+    const auto bytes = QJsonDocument(spec).toJson(QJsonDocument::Compact);
+    return QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex());
+}
+
 QJsonObject Annotation::toJson() const {
     QJsonArray ids, refs, history;
     for (int id : strokeIds) ids.append(id);
@@ -54,19 +63,19 @@ std::optional<Annotation> Annotation::fromJson(const QJsonObject &o) {
         (o.contains("lectureRefs") && !o["lectureRefs"].isArray()) ||
         (o.contains("messages") && !o["messages"].isArray())) return {};
 
+    const auto box = o["region"].toArray();
+    if (box.size() == 4) a.region = QRectF(box[0].toDouble(), box[1].toDouble(), box[2].toDouble(), box[3].toDouble());
     for (const auto id : o["strokeIds"].toArray()) {
         if (!id.isDouble() || id.toDouble() != id.toInt()) return {};
         a.strokeIds.append(id.toInt());
     }
     std::sort(a.strokeIds.begin(), a.strokeIds.end());
-    if (a.strokeIds.isEmpty() ||
+    if ((a.strokeIds.isEmpty() && (!a.region.isValid() || a.region.width() <= 0 || a.region.height() <= 0)) ||
         std::adjacent_find(a.strokeIds.cbegin(), a.strokeIds.cend()) != a.strokeIds.cend()) return {};
     a.stale = o["stale"].toBool();
     a.draft = o["draft"].toString();
     a.retryPending = o["retryPending"].toBool();
     a.retryQuestion = a.retryPending && o["retryQuestion"].toBool();
-    const auto box = o["region"].toArray();
-    if (box.size() == 4) a.region = QRectF(box[0].toDouble(), box[1].toDouble(), box[2].toDouble(), box[3].toDouble());
     a.tentativeText = o["tentativeText"].toString();
     const auto corrected = o["correctedText"];
     if (corrected.isString()) a.correctedText = corrected.toString();

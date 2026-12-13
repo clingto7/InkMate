@@ -296,6 +296,24 @@ static int verifyTutor(QApplication &app) {
     answer(5,"new answer");
     verify(input->text().isEmpty() && desk.findChild<QTextEdit*>()->toPlainText().contains("new answer"),
            "successful response commits the conversation and clears the sent draft");
+    // Counterexample: erasing an already-anchored stroke keeps the card open with stale indicator.
+    testGesture(canvas, Tool::Eraser, {1, 2});
+    verify(hint->isVisible() && hint->text().contains("基于旧笔迹") && retry->isVisible(),
+           "erasing anchored stroke immediately preserves the stale margin note card");
+    // Direct PDF-region lasso (no handwritten strokes) creates a region-anchored tutor request.
+    canvas->sourcePagePng = QByteArray("PNG");
+    desk.findChild<QAction*>("shortcut_lasso")->trigger();
+    const auto pdfArea = canvas->inkArea();
+    const QPoint p0 = pdfArea.center().toPoint();
+    QTest::mousePress(canvas, Qt::LeftButton, {}, p0);
+    QTest::mouseMove(canvas, p0 + QPoint(50, 0), 2);
+    QTest::mouseMove(canvas, p0 + QPoint(50, 35), 2);
+    QTest::mouseMove(canvas, p0 + QPoint(0, 35), 2);
+    QTest::mouseRelease(canvas, Qt::LeftButton, {}, p0 + QPoint(0, 35));
+    app.processEvents();
+    verify(calls.size() == 7 && calls[6].body["strokeIds"].toArray().isEmpty() &&
+           !calls[6].body["cropImageBase64"].toString().isEmpty(),
+           "lasso on empty PDF region sends stroke-free crop request");
     return 0;
 }
 

@@ -67,7 +67,11 @@ def _effective_text(req: TutorMarginNoteRequest) -> str:
     if req.correctedText and req.correctedText.strip():
         return req.correctedText.strip()
     joined = " ; ".join(line.text.strip() for line in req.ocrLines if line.text.strip())
-    return joined or "（未提供行级转写，请结合笔迹图像识别）"
+    if joined:
+        return joined
+    if not req.strokeIds:
+        return "（已圈选 PDF 讲义区域，请直接查看裁剪图中的讲义内容）"
+    return "（未提供行级转写，请结合笔迹图像识别）"
 
 
 def _select_card_context(
@@ -104,10 +108,15 @@ def build_openai_messages(
     effective = _effective_text(req)
     card_slice = _select_card_context(knowledge_card, effective, req.sourcePdfPage)
 
+    pdf_region_mode = (not req.strokeIds) and (not req.correctedText) and (not req.ocrLines)
     context_sections = [
         f"当前笔记页 ID: {req.pageId}，讲义页码(0-based): {req.sourcePdfPage}",
-        f"圈选笔画 ID: {req.strokeIds}",
-        f"当前有效表达式（{'已由学生纠正' if req.correctedText else '本地暂定转写'}）: {effective}",
+        (
+            "圈选对象: PDF 讲义原文区域（无手写笔画，请重点查看第一张局部裁剪图）"
+            if pdf_region_mode
+            else f"圈选笔画 ID: {req.strokeIds}"
+        ),
+        f"当前有效表达式（{'已由学生纠正' if req.correctedText else '讲义选区' if pdf_region_mode else '本地暂定转写'}）: {effective}",
     ]
     if verification and verification.applied:
         context_sections.append(
@@ -126,6 +135,11 @@ def build_openai_messages(
         context_sections.append(f"该锚点近期讨论：\n{history}")
     if question:
         context_sections.append(f"学生本次追问：{question}")
+    elif pdf_region_mode:
+        context_sections.append(
+            "学生直接圈选了 PDF 讲义的这一区域（暂无手写笔画）。请先识别裁剪图中的公式/概念并用简短一句话写入 tentativeText，"
+            "再结合讲义出处在 hint 中给出精炼点拨、关键推导前提或可追问切入点。"
+        )
     else:
         context_sections.append("请基于圈选内容给出暂定转写（如已有纠错则保留）与一句不剧透答案的页边提示。")
 
@@ -199,6 +213,21 @@ class MockTutorClient:
         refs: list[LectureRef],
         knowledge_card: dict[str, Any] | None,
     ) -> TutorModelOutput:
+        if not req.strokeIds and not req.correctedText and not req.ocrLines:
+            ref_hint = (
+                f"已定位讲义区域（可结合{refs[0].label}继续追问具体推导细节）。"
+                if refs
+                else "已框选讲义区域，可点击「问墨伴」针对这段原文继续追问。"
+            )
+            return TutorModelOutput(
+                tentative_text="PDF 讲义选区",
+                hint=ref_hint,
+                reply=ref_hint,
+                method="mock",
+                passed=True,
+                notes="mock-pdf-region",
+                degraded=False,
+            )
         effective = _effective_text(req)
         verification = verify_derivation_step(effective, knowledge_card)
         if verification.applied:

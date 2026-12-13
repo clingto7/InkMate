@@ -228,10 +228,20 @@ void Paper::paintForExport(QPainter &p, const QRectF &target) const {
     p.restore();
 }
 QRectF Paper::selectionBounds() const {
-    QRectF result;
-    for (const auto &s : strokes) if (selection.contains(s.id))
-        result = result.united(visualBoundsFor(s));
-    return result;
+    if (!selection.isEmpty()) {
+        QRectF result;
+        for (const auto &s : strokes) if (selection.contains(s.id))
+            result = result.united(visualBoundsFor(s));
+        return result;
+    }
+    if (selectedRegion.isValid() && selectedRegion.width() > 0 && selectedRegion.height() > 0) {
+        const auto area = inkArea();
+        return QRectF(area.left() + selectedRegion.x() * area.width(),
+                      area.top() + selectedRegion.y() * area.height(),
+                      selectedRegion.width() * area.width(),
+                      selectedRegion.height() * area.height());
+    }
+    return {};
 }
 QImage Paper::strokeImage(const QList<int> &ids) const {
     QRectF bounds;
@@ -245,6 +255,19 @@ QImage Paper::strokeImage(const QList<int> &ids) const {
     painter.translate(-crop.topLeft());
     for (const auto &s : strokes) if (ids.contains(s.id)) paintStroke(painter,s);
     return image;
+}
+QImage Paper::regionImage(const QRectF &normalizedRegion) const {
+    if (!normalizedRegion.isValid() || normalizedRegion.width() <= 0 || normalizedRegion.height() <= 0)
+        return {};
+    QImage page(pageMillimeters.scaled(1600, 1600, Qt::KeepAspectRatio).toSize(), QImage::Format_RGB32);
+    if (page.isNull()) return {};
+    QPainter painter(&page);
+    paintForExport(painter, page.rect());
+    painter.end();
+    const auto area = normalizedRegion.adjusted(-.015, -.015, .015, .015);
+    const auto crop = QRectF(area.x() * page.width(), area.y() * page.height(),
+                             area.width() * page.width(), area.height() * page.height()).toAlignedRect();
+    return page.copy(crop.intersected(page.rect()));
 }
 QJsonArray Paper::readStrokes(const QList<int> &ids) const {
     QJsonArray result;
@@ -312,11 +335,13 @@ void Paper::paintEvent(QPaintEvent *) {
     for (const auto &s : strokes) paintStroke(p,s);
     p.setPen(QPen(QColor("#38816e"),1.4,Qt::DashLine));
     p.setBrush(QColor(70,151,121,22));
-    if (!selection.isEmpty()) p.drawRoundedRect(selectionBounds(),5,5);
+    if (!selection.isEmpty() || (selectedRegion.isValid() && selectedRegion.width() > 0 && selectedRegion.height() > 0))
+        p.drawRoundedRect(selectionBounds(),5,5);
     if (!lasso.isEmpty()) p.drawPolygon(lasso);
 }
 void Paper::clearSelection() {
     selection.clear();
+    selectedRegion = {};
     if (selected) selected();
 }
 void Paper::remember() {
@@ -382,6 +407,15 @@ void Paper::apply(QEvent::Type phase, QPointF pos, Sample sample, bool eraser) {
             QPainterPath region;
             region.addPolygon(lasso); region.closeSubpath();
             for (const auto &s : strokes) if (region.intersects(pathFor(s))) selection.append(s.id);
+            if (selection.isEmpty() && !sourcePagePng.isEmpty() && r.width() > 0 && r.height() > 0) {
+                const QRectF box = region.boundingRect().intersected(r);
+                if (box.width() >= 12 && box.height() >= 12) {
+                    selectedRegion = QRectF((box.left() - r.left()) / r.width(),
+                                            (box.top() - r.top()) / r.height(),
+                                            box.width() / r.width(),
+                                            box.height() / r.height());
+                }
+            }
             if (trialEvent) trialEvent(TrialLog::Lasso, {});
             lasso.clear(); if (selected) selected();
         }

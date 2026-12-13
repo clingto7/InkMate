@@ -43,4 +43,5 @@ struct Annotation {
     QJsonObject toJson() const;
     static std::optional<Annotation> fromJson(const QJsonObject &object);
     static QString geometryHash(const QList<Stroke> &strokes, const QList<int> &ids);
+    static QString regionHash(int sourcePdfPage, const QRectF &region);
 };

@@ -4,6 +4,10 @@
 #include <QHostAddress>
 #include <limits>
 
+static bool isPdfRegionAnchor(const Annotation &a) {
+    return a.strokeIds.isEmpty() && a.region.isValid() && a.region.width() > 0 && a.region.height() > 0;
+}
+
 static QString pngBase64(const QImage &image) {
     QByteArray bytes;
     QBuffer buffer(&bytes);
@@ -40,13 +44,13 @@ static QJsonObject payload(const Notebook &book, const Annotation &a, Paper &can
     painter.end();
     body["contextImageBase64"] = pngBase64(page.scaled(900,900,Qt::KeepAspectRatio,Qt::SmoothTransformation));
     QRectF region = a.region;
-    if (!region.isValid())
+    if (!region.isValid() && !a.strokeIds.isEmpty())
         for (const auto &stroke : std::as_const(canvas.strokes))
             if (a.strokeIds.contains(stroke.id)) region |= inkBounds(stroke);
     const auto area = region.adjusted(-.015,-.015,.015,.015);
     const auto crop = QRectF(area.x()*page.width(),area.y()*page.height(),
                              area.width()*page.width(),area.height()*page.height()).toAlignedRect();
-    body["cropImageBase64"] = pngBase64(page.copy(crop.intersected(page.rect())));
+    body["cropImageBase64"] = crop.isEmpty() ? QString{} : pngBase64(page.copy(crop.intersected(page.rect())));
     return body;
 }
 
@@ -90,7 +94,7 @@ bool TutorScheduler::retarget(Annotation &a, const QList<Stroke> &ink) {
 void TutorScheduler::request(Annotation &a, Paper &canvas, const QJsonObject &snapshot,
                              QString question, bool initial) {
     if (a.pageId != canvas.property("pageId").toString() || a.stale) return;
-    if (Annotation::geometryHash(canvas.strokes,a.strokeIds) != a.anchorHash) {
+    if (!isPdfRegionAnchor(a) && Annotation::geometryHash(canvas.strokes,a.strokeIds) != a.anchorHash) {
         a.stale = true;
         if (changed) changed(a);
         return;
@@ -154,8 +158,10 @@ void TutorScheduler::finish(const Ticket &t, const QJsonObject &response) {
     for (auto &a : notebook.annotations) {
         if (a.pageId != t.page || a.anchorId != t.anchor || a.requestVersion != t.version || a.anchorHash != t.hash)
             continue;
-        for (const auto &page : std::as_const(notebook.pages))
-            if (page.id == t.page) a.stale = Annotation::geometryHash(page.strokes, a.strokeIds) != t.hash;
+        if (!isPdfRegionAnchor(a)) {
+            for (const auto &page : std::as_const(notebook.pages))
+                if (page.id == t.page) a.stale = Annotation::geometryHash(page.strokes, a.strokeIds) != t.hash;
+        }
         const bool discuss = !t.question.isEmpty();
         const auto text = response[discuss ? "reply" : "hint"].toString();
         if (response["anchorId"] == t.anchor && response["anchorHash"] == t.hash &&
@@ -225,8 +231,10 @@ Annotation *TutorScheduler::unchanged(const Ticket &t) {
     for (auto &a : notebook.annotations) {
         if (a.pageId != t.page || a.anchorId != t.anchor || a.requestVersion != t.version ||
             a.anchorHash != t.hash || a.stale || busy(a)) continue;
-        for (const auto &page : std::as_const(notebook.pages))
-            if (page.id == t.page && Annotation::geometryHash(page.strokes,a.strokeIds)==t.hash) return &a;
+        for (const auto &page : std::as_const(notebook.pages)) {
+            if (page.id != t.page) continue;
+            if (isPdfRegionAnchor(a) || Annotation::geometryHash(page.strokes,a.strokeIds)==t.hash) return &a;
+        }
     }
     return nullptr;
 }
