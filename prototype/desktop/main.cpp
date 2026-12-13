@@ -84,6 +84,7 @@ class Desk : public QMainWindow {
     QHash<QString, QString> visibleAnchors;
     QLabel *delivery = new QLabel;
     QLabel *recording = new QLabel("● 试写记录中");
+    QPushButton *exportTrialBtn = new QPushButton("导出试写记录…");
     QPushButton *retry = new QPushButton;
     QPushButton *correct = new QPushButton("纠正误读");
     QPushButton *understood = new QPushButton("✓ 已理解");
@@ -876,14 +877,22 @@ protected:
         canvas->trialEvent = {};
         if (enabled) canvas->trialEvent = [this](TrialLog::Event event, QRectF region){ trial.observe(event, region); };
     }
+    QString latestTrialPath() const {
+        if (!trial.path().isEmpty() && QFileInfo::exists(trial.path())) return trial.path();
+        const QDir dir(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/trials");
+        if (!dir.exists()) return {};
+        const auto files = dir.entryInfoList({"*.jsonl"}, QDir::Files, QDir::Time);
+        return files.isEmpty() ? QString{} : files.first().absoluteFilePath();
+    }
     void setupTrial(QMenu *menu) {
         auto *toggle = toolsMenu->addAction("试写记录");
         toggle->setObjectName("trialLog");
         toggle->setCheckable(true);
         menu->addAction(toggle);
         auto *exportLog = toolsMenu->addAction("导出试写记录…");
+        exportLog->setObjectName("exportTrialLog");
         menu->addAction(exportLog);
-        exportLog->setEnabled(false);
+        exportLog->setEnabled(!latestTrialPath().isEmpty());
         trial.failed = [this,toggle]{
             notice("记录写入失败，已停止");
             QTimer::singleShot(0, toggle, [toggle]{ toggle->setChecked(false); });
@@ -898,22 +907,38 @@ protected:
                 }
                 const auto dir = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation) + "/trials";
                 if (!trial.start(dir)) { notice("无法保存试写记录"); toggle->setChecked(false); return; }
+                exportTrialBtn->hide();
+                exportLog->setEnabled(false);
             } else {
                 trial.stop();
-                if (QFileInfo::exists(trial.path()))
-                    notice("试写记录已停止，可在「笔记 > 导出试写记录…」保存 JSONL");
+                const bool hasFile = !latestTrialPath().isEmpty();
+                exportLog->setEnabled(hasFile);
+                exportTrialBtn->setVisible(hasFile);
+                if (hasFile)
+                    notice("试写记录已停止，可点右下角「导出试写记录…」保存 JSONL");
             }
             recording->setVisible(enabled);
-            exportLog->setEnabled(!enabled && QFileInfo::exists(trial.path()));
             for (auto *w : pagesContainer->findChildren<QWidget*>())
                 if (auto *canvas = dynamic_cast<Paper*>(w)) observeCanvas(canvas, enabled);
         });
-        connect(exportLog,&QAction::triggered,this,[this]{
+        auto runExport = [this]{
+            const auto sourcePath = latestTrialPath();
+            if (sourcePath.isEmpty()) { notice("暂无可导出的试写记录"); return; }
             if (QMessageBox::question(this,"导出试写记录","试写者是否同意导出本次记录的事件时间与停顿时长？",
                                       QMessageBox::Yes|QMessageBox::No,QMessageBox::No) != QMessageBox::Yes) return;
-            const auto path = QFileDialog::getSaveFileName(this,"导出试写记录","trial.jsonl","JSON Lines (*.jsonl)");
-            if (!path.isEmpty() && !QFile::copy(trial.path(),path)) notice("导出失败，请选择新文件名");
-        });
+            const auto path = QFileDialog::getSaveFileName(this,"导出试写记录",QDir(documentDirectory()).filePath("trial.jsonl"),"JSON Lines (*.jsonl)");
+            if (path.isEmpty()) return;
+            QFile src(sourcePath);
+            QSaveFile dst(path);
+            if (!src.open(QIODevice::ReadOnly) || !dst.open(QIODevice::WriteOnly) ||
+                dst.write(src.readAll()) < 0 || !dst.commit()) {
+                notice("导出失败，请检查文件权限");
+                return;
+            }
+            notice("已导出试写记录 · " + QFileInfo(path).fileName());
+        };
+        connect(exportLog, &QAction::triggered, this, runExport);
+        connect(exportTrialBtn, &QPushButton::clicked, this, runExport);
     }
     void editShortcuts() {
         QDialog dialog(this);
@@ -1224,6 +1249,10 @@ public:
         recording->setStyleSheet("color:#b13524;font-weight:bold");
         recording->hide();
         navigation->addWidget(recording);
+        exportTrialBtn->setObjectName("exportTrialButton");
+        exportTrialBtn->setFocusPolicy(Qt::NoFocus);
+        exportTrialBtn->hide();
+        navigation->addWidget(exportTrialBtn);
         column->addLayout(navigation);
         auto buildInfo = new QLabel(QString::fromStdString(BuildMetadata::current().displayText()));
         buildInfo->setObjectName("buildInfo");

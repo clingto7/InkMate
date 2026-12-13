@@ -366,7 +366,9 @@ static int verifyTrial(QApplication &app) {
     desk.findChild<QPushButton*>("markUnderstood")->click();
     toggle->trigger();
     const auto files=logs.entryList({"*.jsonl"}, QDir::Files);
-    verify(!indicator->isVisible() && files.size()==1, "stopping hides indicator and closes one local stream");
+    auto *exportBtn = desk.findChild<QPushButton*>("exportTrialButton");
+    verify(!indicator->isVisible() && files.size()==1 && exportBtn && exportBtn->isVisible(),
+           "stopping hides indicator, closes one local stream, and reveals export button");
     QFile recording(logs.filePath(files.first()));
     verify(recording.open(QIODevice::ReadOnly), "recording readable");
     const auto size=recording.size();
