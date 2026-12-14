@@ -34,13 +34,16 @@ def main():
         pages = []
         for index in range(len(document)):
             page = document[index]
-            width, height = page.get_size()
-            pages.append({
-                "widthPoints": width,
-                "heightPoints": height,
-                "rotation": page.get_rotation(),
-                "cropBox": page.get_cropbox(),
-            })
+            try:
+                width, height = page.get_size()
+                pages.append({
+                    "widthPoints": width,
+                    "heightPoints": height,
+                    "rotation": page.get_rotation(),
+                    "cropBox": page.get_cropbox(),
+                })
+            finally:
+                page.close()
         reply({"ok": True, "pages": pages})
 
         for line in sys.stdin.buffer:
@@ -64,16 +67,24 @@ def main():
                     page.close()
                 reply({"ok": True, "pageIndex": index, "text": text})
                 continue
-            width, height = document[index].get_size()
-            pixel_scale = min(2.0, 2048.0 / max(width, height), (4_000_000.0 / (width * height)) ** 0.5)
-            bitmap = document[index].render(scale=pixel_scale, fill_color=(255, 255, 255, 255))
-            image = bitmap.to_pil()
-            output = BytesIO()
-            image.save(output, format="PNG")
-            reply({"ok": True, "page": index,
-                   "pngBase64": base64.b64encode(output.getvalue()).decode("ascii")})
-            image.close()
-            bitmap.close()
+            page = document[index]
+            try:
+                width, height = page.get_size()
+                pixel_scale = min(2.0, 2048.0 / max(width, height), (4_000_000.0 / (width * height)) ** 0.5)
+                bitmap = page.render(scale=pixel_scale, fill_color=(255, 255, 255, 255))
+                try:
+                    image = bitmap.to_pil()
+                    try:
+                        output = BytesIO()
+                        image.save(output, format="PNG")
+                        reply({"ok": True, "page": index,
+                               "pngBase64": base64.b64encode(output.getvalue()).decode("ascii")})
+                    finally:
+                        image.close()
+                finally:
+                    bitmap.close()
+            finally:
+                page.close()
         document.close()
     except Exception as error:
         reply({"ok": False, "error": str(error)})

@@ -145,7 +145,9 @@ def create_app(
     async def index_lecture(
         pdf_sha256: str, body: LectureIndexRequest
     ) -> LectureStatusResponse:
-        page_count, has_card = store.upsert_index(pdf_sha256, body.title, body.pages)
+        page_count, has_card = store.upsert_index(
+            pdf_sha256, body.title, body.pages, merge=body.merge
+        )
         return LectureStatusResponse(
             pdfSha256=pdf_sha256.lower(),
             indexed=True,

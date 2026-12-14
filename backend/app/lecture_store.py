@@ -121,10 +121,25 @@ class LectureStore:
         return indexed is not None, page_count, key in self._cards
 
     def upsert_index(
-        self, pdf_sha256: str, title: str, pages: list[LecturePageInput]
+        self,
+        pdf_sha256: str,
+        title: str,
+        pages: list[LecturePageInput],
+        *,
+        merge: bool = False,
     ) -> tuple[int, bool]:
         key = pdf_sha256.strip().lower()
-        entry = self._build_index(key, title, pages)
+        merged_pages = pages
+        resolved_title = title
+        if merge and key in self._lectures:
+            existing = self._lectures[key]
+            by_idx: dict[int, LecturePageInput] = {p.pageIndex: p for p in existing.pages}
+            for p in pages:
+                by_idx[p.pageIndex] = p
+            merged_pages = [by_idx[idx] for idx in sorted(by_idx)]
+            if not resolved_title:
+                resolved_title = existing.title
+        entry = self._build_index(key, resolved_title, merged_pages)
         self._lectures[key] = entry
         cache_file = self._cache_path(key)
         if cache_file is not None:
@@ -133,7 +148,7 @@ class LectureStore:
                 json.dumps(
                     {
                         "pdfSha256": key,
-                        "title": title,
+                        "title": resolved_title,
                         "pages": [p.model_dump() for p in entry.pages],
                     },
                     ensure_ascii=False,

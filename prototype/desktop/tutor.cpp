@@ -114,9 +114,12 @@ void TutorScheduler::request(Annotation &a, Paper &canvas, const QJsonObject &sn
     };
     const auto base = backend();
     if (!transport && !validBackend(base)) return complete({});
+    if (ensurePageRendered && canvas.sourcePagePng.isEmpty() && canvas.property("sourcePdfPage").toInt() >= 0)
+        ensurePageRendered(canvas);
     const auto body = payload(notebook, a, canvas, snapshot, question);
     const QString route = question.isEmpty() ? "/api/v1/tutor/margin-note" : "/api/v1/tutor/discuss";
-    ensureLecture(base, body["pdfSha256"].toString(), [this, base, ticket, route, body, complete](bool ok) {
+    const int currentPdfPage = body.contains("sourcePdfPage") ? body["sourcePdfPage"].toInt(-1) : -1;
+    ensureLecture(base, body["pdfSha256"].toString(), currentPdfPage, [this, base, ticket, route, body, complete](bool ok) {
         if (ticket.epoch != epoch || pending.value(ticket.anchor) != ticket.version) return;
         if (!ok) return complete({});
         http(base, route, body, complete);
@@ -191,8 +194,15 @@ void TutorScheduler::finish(const Ticket &t, const QJsonObject &response) {
     }
 }
 
-void TutorScheduler::ensureLecture(QString base, QString hash, Ready done) {
-    const QString key = base + "/" + hash;
+void TutorScheduler::ensureLecture(QString base, QString hash, int currentPdfPage, Ready done) {
+    int totalPdfPages = 0;
+    for (const auto &page : std::as_const(notebook.pages)) {
+        if (page.sourcePdfPage >= 0) totalPdfPages = qMax(totalPdfPages, page.sourcePdfPage + 1);
+    }
+    const bool chunked = totalPdfPages > 80 && currentPdfPage >= 0;
+    const QString key = chunked
+        ? QString("%1/%2/w%3").arg(base, hash).arg(currentPdfPage / 20)
+        : (base + "/" + hash);
     if (hash.isEmpty() || indexed.contains(key)) return done(true);
     indexing[key].append(std::move(done));
     if (indexing[key].size() > 1) return;
@@ -203,26 +213,41 @@ void TutorScheduler::ensureLecture(QString base, QString hash, Ready done) {
         const auto callbacks = indexing.take(key);
         for (const auto &callback : callbacks) callback(ok);
     };
+    auto extractAndUpload = [this, base, hash, currentPdfPage, totalPdfPages, chunked, generation, finishIndex]() {
+        const QString route = "/api/v1/lectures/" + hash;
+        auto onExtracted = [this, base, hash, route, chunked, generation, finishIndex](QJsonArray pages, QString error) {
+            if (generation != epoch) return;
+            if (!error.isEmpty() || pages.isEmpty()) return finishIndex(false);
+            // No text layer: preserve image-based tutoring without creating an empty index.
+            bool hasText = false;
+            for (auto page : std::as_const(pages))
+                if (!page.toObject()["text"].toString().trimmed().isEmpty()) { hasText = true; break; }
+            if (!hasText) return finishIndex(true);
+            QJsonObject body{{"title", notebook.title}, {"pages", pages}};
+            if (chunked) body["merge"] = true;
+            http(base, route + "/index", body,
+                 [finishIndex, hash](QJsonObject response) {
+                     finishIndex(response["pdfSha256"] == hash && response["indexed"].toBool());
+                 });
+        };
+        if (chunked) {
+            const int start = qMax(0, currentPdfPage - 15);
+            const int end = qMin(totalPdfPages - 1, currentPdfPage + 15);
+            QList<int> subset;
+            subset.reserve(end - start + 1);
+            for (int i = start; i <= end; ++i) subset.append(i);
+            PdfDocument::extractTextPages(this, notebook.embeddedPdf, subset, std::move(onExtracted));
+        } else {
+            PdfDocument::extractText(this, notebook.embeddedPdf, std::move(onExtracted));
+        }
+    };
     const QString route = "/api/v1/lectures/" + hash;
-    http(base,route,std::nullopt,[this,base,hash,route,generation,finishIndex](QJsonObject result){
+    http(base, route, std::nullopt, [this, hash, totalPdfPages, chunked, generation, finishIndex, extractAndUpload](QJsonObject result) {
         if (generation != epoch) return;
         if (result["pdfSha256"] != hash || !result["indexed"].isBool()) return finishIndex(false);
-        if (result["indexed"].toBool()) return finishIndex(true);
-        PdfDocument::extractText(this,notebook.embeddedPdf,
-            [this,base,hash,route,generation,finishIndex](QJsonArray pages,QString error){
-                if (generation != epoch) return;
-                if (!error.isEmpty() || pages.isEmpty()) return finishIndex(false);
-                // No text layer: preserve image-based tutoring without creating an empty index.
-                bool hasText = false;
-                for (auto page : std::as_const(pages))
-                    if (!page.toObject()["text"].toString().trimmed().isEmpty()) { hasText=true; break; }
-                if (!hasText) return finishIndex(true);
-                http(base,route+"/index",QJsonObject{{"title",notebook.title},{"pages",pages}},
-                     [finishIndex,hash,count=pages.size()](QJsonObject response){
-                         finishIndex(response["pdfSha256"] == hash && response["indexed"].toBool() &&
-                                     response["pageCount"].toInt() == count);
-                     });
-            });
+        if (result["indexed"].toBool() && (!chunked || result["pageCount"].toInt() >= totalPdfPages))
+            return finishIndex(true);
+        extractAndUpload();
     });
 }
 
@@ -253,6 +278,8 @@ void TutorScheduler::pair(const Annotation &a, Paper &canvas, const QJsonObject 
     if (syncing(a)) return;
     if (a.pageId != canvas.property("pageId").toString() || !unchanged(t))
         return pairingChanged(a.anchorId,"请先确认当前笔迹");
+    if (ensurePageRendered && canvas.sourcePagePng.isEmpty() && canvas.property("sourcePdfPage").toInt() >= 0)
+        ensurePageRendered(canvas);
     const auto data = payload(notebook,a,canvas,snapshot,{});
     QJsonObject body{{"notebookId",notebook.id},{"title",notebook.title}};
     for (auto key : {"pdfSha256","sourcePdfPage","contextImageBase64","cropImageBase64","ocrLines"})
@@ -280,7 +307,9 @@ void TutorScheduler::pair(const Annotation &a, Paper &canvas, const QJsonObject 
         sessions[t.anchor] = {base,code,reply["sessionId"].toString(),t.hash,status,reply["revision"].toInt(),t.version};
         pairingChanged(t.anchor,"配对码已生成，仅分享给自己的设备");
     };
-    ensureLecture(base,data["pdfSha256"].toString(),[this,t,base,body,receive](bool ok){
+    ensureLecture(base, data["pdfSha256"].toString(),
+                  data.contains("sourcePdfPage") ? data["sourcePdfPage"].toInt(-1) : -1,
+                  [this, t, base, body, receive](bool ok) {
         if (t.epoch != epoch) return;
         if (!ok || !unchanged(t)) return receive({});
         http(base,"/api/v1/sessions/pair",body,receive);

@@ -129,6 +129,48 @@ private slots:
         doc["annotations"] = QJsonArray{note, note};
         QVERIFY(!Notebook::fromJson(doc));
     }
+
+    void largePdfRecoveryUsesSidecarBlob() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        RecoveryStore store(dir.path());
+        Notebook large = Notebook::create();
+        large.title = "Large Textbook";
+        large.embeddedPdf = QByteArray(1200 * 1024, 'P');
+        large.pages.first().sourcePdfPage = 0;
+        large.pages.first().strokes = {{1, Tool::Pen, {{{.2, .3}, 1, .5, {}, Qt::LeftButton}}}};
+
+        const QString checkpoint = store.checkpointPath(large.id, "big");
+        auto lock = store.acquire(checkpoint);
+        QVERIFY(lock);
+        QVERIFY(store.write(checkpoint, large, *lock));
+
+        const QFileInfo recoveryInfo(checkpoint);
+        QVERIFY(recoveryInfo.exists());
+        QVERIFY(recoveryInfo.size() < 8192);
+
+        const QString sha = QString::fromLatin1(
+            QCryptographicHash::hash(large.embeddedPdf, QCryptographicHash::Sha256).toHex());
+        const QString blobPath = dir.filePath("blobs/" + sha + ".pdf");
+        const QFileInfo blobBefore(blobPath);
+        QVERIFY(blobBefore.exists());
+        QCOMPARE(blobBefore.size(), qint64(large.embeddedPdf.size()));
+
+        QTest::qWait(20);
+        large.pages.first().strokes.append({2, Tool::Pen, {{{.4, .5}, 2, .6, {}, Qt::LeftButton}}});
+        QVERIFY(store.write(checkpoint, large, *lock));
+        const QFileInfo blobAfter(blobPath);
+        QCOMPARE(blobAfter.lastModified(), blobBefore.lastModified());
+
+        Notebook restored;
+        QVERIFY(store.read(checkpoint, &restored));
+        QCOMPARE(restored.embeddedPdf, large.embeddedPdf);
+        QCOMPARE(restored.pages.first().strokes.size(), 2);
+
+        QVERIFY(store.remove(checkpoint, *lock));
+        QVERIFY(!QFileInfo::exists(checkpoint));
+        QVERIFY(!QFileInfo::exists(blobPath));
+    }
 };
 
 QTEST_MAIN(NotebookV3Test)

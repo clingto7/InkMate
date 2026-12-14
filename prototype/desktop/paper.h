@@ -48,8 +48,9 @@ struct Notebook {
     QList<NotebookPage> pages;
     QList<Annotation> annotations;
     static Notebook create();
-    QJsonObject toJson() const;
-    static std::optional<Notebook> fromJson(const QJsonObject &object, QString *error = nullptr);
+    QJsonObject toJson(bool includeEmbeddedPdf = true) const;
+    static std::optional<Notebook> fromJson(const QJsonObject &object, QString *error = nullptr,
+                                            const QByteArray *externalPdf = nullptr);
 };
 
 class Paper : public QWidget {

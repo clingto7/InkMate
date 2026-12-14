@@ -75,3 +75,24 @@ def test_bm25_index_persists_and_retrieves_matching_pages(tmp_path: Path) -> Non
     assert ask_refs
     assert ask_refs[0].pageIndex == 44
     assert ask_refs[0].label == "讲义第 45 页"
+
+
+def test_lecture_index_merge_mode(tmp_path: Path) -> None:
+    store = LectureStore(knowledge_dir=KNOWLEDGE_DIR, data_dir=tmp_path)
+    store.upsert_index(
+        EST3306_SHA256,
+        "Big Book",
+        [LecturePageInput(pageIndex=10, text="Fourier transform and convolution")],
+        merge=True,
+    )
+    count, _ = store.upsert_index(
+        EST3306_SHA256,
+        "",
+        [LecturePageInput(pageIndex=200, text="FIR filter windowing Hamming")],
+        merge=True,
+    )
+    assert count == 2
+    refs_early = store.search(EST3306_SHA256, query="Fourier convolution", current_page=10)
+    assert refs_early and refs_early[0].pageIndex == 10
+    refs_late = store.search(EST3306_SHA256, query="Hamming FIR", current_page=200)
+    assert refs_late and refs_late[0].pageIndex == 200

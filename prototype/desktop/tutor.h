@@ -21,6 +21,7 @@ public:
                  QString question = {}, bool initial = false);
     static bool retarget(Annotation &a, const QList<Stroke> &ink);
     std::function<void(const Annotation &)> changed;
+    std::function<void(Paper &)> ensurePageRendered;
 private:
     struct Ticket {
         quint64 epoch;
@@ -43,7 +44,7 @@ private:
     using Ready = std::function<void(bool)>;
     QHash<QString, QList<Ready>> indexing;
     void http(QString base, QString route, std::optional<QJsonObject> body, Completion complete);
-    void ensureLecture(QString base, QString hash, Ready done);
+    void ensureLecture(QString base, QString hash, int currentPdfPage, Ready done);
     Annotation *unchanged(const Ticket &t);
     void finish(const Ticket &ticket, const QJsonObject &response);
 };

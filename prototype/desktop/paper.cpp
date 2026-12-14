@@ -21,7 +21,7 @@ Notebook Notebook::create() {
     Notebook n; n.id = newId();
     NotebookPage p; p.id = newId(); n.pages.append(p); return n;
 }
-QJsonObject Notebook::toJson() const {
+QJsonObject Notebook::toJson(bool includeEmbeddedPdf) const {
     QJsonArray pageArray;
     for (const auto &page : pages) {
         QJsonArray strokeArray;
@@ -48,19 +48,23 @@ QJsonObject Notebook::toJson() const {
     QJsonArray notes;
     for (const auto &annotation : annotations) notes.append(annotation.toJson());
     return {{"format","inkmate-notebook"},{"version",3},{"annotations",notes},{"id",id},{"title",title},
-        {"sourcePdfBase64",QString::fromLatin1(embeddedPdf.toBase64())},
+        {"sourcePdfBase64", includeEmbeddedPdf ? QString::fromLatin1(embeddedPdf.toBase64()) : QString()},
         {"sourcePdfSha256",QString::fromLatin1(pdfHash)},{"pages",pageArray}};
 }
-std::optional<Notebook> Notebook::fromJson(const QJsonObject &o, QString *error) {
+std::optional<Notebook> Notebook::fromJson(const QJsonObject &o, QString *error, const QByteArray *externalPdf) {
     auto fail = [&](QString message)->std::optional<Notebook>{ if(error)*error=message; return {}; };
     const int version = o.value("version").toInt();
     if (o.value("format").toString()!="inkmate-notebook" || (version < 1 || version > 3))
         return fail("Unsupported notebook format or version");
     Notebook n; n.id=o.value("id").toString(); n.title=o.value("title").toString();
     if (version >= 2) {
-        const auto encoded = o.value("sourcePdfBase64").toString().toLatin1();
-        n.embeddedPdf = QByteArray::fromBase64(encoded, QByteArray::AbortOnBase64DecodingErrors);
-        if (!encoded.isEmpty() && n.embeddedPdf.isEmpty()) return fail("Invalid embedded PDF data");
+        if (externalPdf && !externalPdf->isEmpty()) {
+            n.embeddedPdf = *externalPdf;
+        } else {
+            const auto encoded = o.value("sourcePdfBase64").toString().toLatin1();
+            n.embeddedPdf = QByteArray::fromBase64(encoded, QByteArray::AbortOnBase64DecodingErrors);
+            if (!encoded.isEmpty() && n.embeddedPdf.isEmpty()) return fail("Invalid embedded PDF data");
+        }
         const auto expectedHash = o.value("sourcePdfSha256").toString().toLatin1();
         const auto actualHash = n.embeddedPdf.isEmpty() ? QByteArray() :
             QCryptographicHash::hash(n.embeddedPdf, QCryptographicHash::Sha256).toHex();
@@ -123,6 +127,7 @@ std::optional<Notebook> Notebook::fromJson(const QJsonObject &o, QString *error)
 Paper::Paper(QWidget *parent) : QWidget(parent) {
     setMinimumSize(420, 297);
     setCursor(Qt::CrossCursor);
+    setProperty("sourcePdfPage", -1);
 }
 
 QRectF Paper::inkArea() const {
@@ -306,6 +311,10 @@ void Paper::paintEvent(QPaintEvent *) {
     if (pdfBackground) {
         p.setRenderHint(QPainter::SmoothPixmapTransform);
         p.drawImage(ink, *pdfBackground);
+    } else if (const auto src = property("sourcePdfPage"); src.isValid() && src.toInt() >= 0) {
+        p.setPen(QColor("#8c968e"));
+        p.drawText(ink, Qt::AlignCenter,
+                   QString("正在渲染讲义第 %1 页…").arg(src.toInt() + 1));
     } else if (paperStyle=="grid") {
         p.setPen(QPen(QColor("#e4e6dc"),1));
         const qreal requestedStepX=gridSpacing*ink.width()/pageMillimeters.width();
@@ -407,7 +416,8 @@ void Paper::apply(QEvent::Type phase, QPointF pos, Sample sample, bool eraser) {
             QPainterPath region;
             region.addPolygon(lasso); region.closeSubpath();
             for (const auto &s : strokes) if (region.intersects(pathFor(s))) selection.append(s.id);
-            if (selection.isEmpty() && !sourcePagePng.isEmpty() && r.width() > 0 && r.height() > 0) {
+            const auto src = property("sourcePdfPage");
+            if (selection.isEmpty() && (!sourcePagePng.isEmpty() || (src.isValid() && src.toInt() >= 0)) && r.width() > 0 && r.height() > 0) {
                 const QRectF box = region.boundingRect().intersected(r);
                 if (box.width() >= 12 && box.height() >= 12) {
                     selectedRegion = QRectF((box.left() - r.left()) / r.width(),

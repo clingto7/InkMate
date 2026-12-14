@@ -111,6 +111,7 @@ class Desk : public QMainWindow {
     QMenu *documentMenu = nullptr;
     bool dirty = false;
     RecoveryStore recovery{RecoveryStore::defaultRootDirectory()};
+    std::unique_ptr<PdfRenderSession> pdfSession;
     QString recoveryFile;
     QString sessionId = QUuid::createUuid().toString(QUuid::WithoutBraces);
     std::unique_ptr<QLockFile> recoveryLock;
@@ -312,6 +313,71 @@ class Desk : public QMainWindow {
         dirty = true;
         if (!recoveryTimer.isActive()) recoveryTimer.start();
     }
+    static constexpr int kLazyPdfPageThreshold = 16;
+    void bindPdfSession(std::unique_ptr<PdfRenderSession> session) {
+        pdfSession = std::move(session);
+        if (!pdfSession) return;
+        pdfSession->pageRendered = [this](int pdfPage, QByteArray png) {
+            if (png.isEmpty()) return;
+            for (auto &page : notebook.pages) {
+                if (page.sourcePdfPage == pdfPage) page.sourcePagePng = png;
+            }
+            for (auto *w : pagesContainer->findChildren<QWidget*>()) {
+                if (auto *canvas = dynamic_cast<Paper*>(w)) {
+                    if (canvas->property("sourcePdfPage").toInt() == pdfPage) {
+                        canvas->sourcePagePng = png;
+                        canvas->update();
+                    }
+                }
+            }
+        };
+    }
+    void ensurePdfPageWindow(int centerIndex) {
+        if (!pdfSession || !pdfSession->isOpen() || centerIndex < 0 || notebook.pages.isEmpty()) return;
+        QHash<QString, Paper*> widgetsById;
+        for (auto *w : pagesContainer->findChildren<QWidget*>()) {
+            if (auto *canvas = dynamic_cast<Paper*>(w))
+                widgetsById.insert(canvas->property("pageId").toString(), canvas);
+        }
+        const int radius = 3;
+        const int keepRadius = 16;
+        for (int offset = 0; offset <= radius; ++offset) {
+            const QList<int> probes = offset == 0
+                ? QList<int>{centerIndex}
+                : QList<int>{centerIndex + offset, centerIndex - offset};
+            for (int idx : probes) {
+                if (idx < 0 || idx >= notebook.pages.size()) continue;
+                const int pdfPage = notebook.pages.at(idx).sourcePdfPage;
+                if (pdfPage >= 0 && notebook.pages.at(idx).sourcePagePng.isEmpty())
+                    pdfSession->requestPage(pdfPage, offset <= 1);
+            }
+        }
+        for (int idx = 0; idx < notebook.pages.size(); ++idx) {
+            if (qAbs(idx - centerIndex) <= keepRadius) continue;
+            auto &page = notebook.pages[idx];
+            if (!page.sourcePagePng.isEmpty()) {
+                page.sourcePagePng.clear();
+                if (auto *canvas = widgetsById.value(page.id)) canvas->sourcePagePng.clear();
+            }
+        }
+    }
+    bool prepareLazySourcePages(Notebook &candidate, const QList<PdfPageInfo> &infos, QString *error) {
+        if (infos.isEmpty()) {
+            if (error) *error = "The PDF contains no pages";
+            return false;
+        }
+        const auto hash = QCryptographicHash::hash(candidate.embeddedPdf, QCryptographicHash::Sha256).toHex();
+        for (auto &page : candidate.pages) {
+            if (page.sourcePdfPage < 0) continue;
+            if (page.sourcePdfPage >= infos.size()) {
+                if (error) *error = "Notebook page refers to a missing source PDF page";
+                return false;
+            }
+            page.millimeters = infos[page.sourcePdfPage].sizeMillimeters;
+            page.sourcePageCacheKey = QString::fromLatin1(hash) + ":" + QString::number(page.sourcePdfPage);
+        }
+        return true;
+    }
     bool prepareSourcePages(Notebook &candidate, const QList<PdfRenderedPage> &rendered, QString *error) {
         if(candidate.embeddedPdf.isEmpty()) {
             for(const auto &page:candidate.pages) if(page.sourcePdfPage>=0) {
@@ -337,9 +403,11 @@ class Desk : public QMainWindow {
         }
         return true;
     }
-    bool installNotebook(const Notebook &candidate, const QString &path, bool recovered) {
+    bool installNotebook(const Notebook &candidate, const QString &path, bool recovered,
+                         std::unique_ptr<PdfRenderSession> lazySession = {}) {
         if(candidate.pages.isEmpty()) return false;
         clearCheckpoint();
+        bindPdfSession(std::move(lazySession));
         tutor.reset(); expandedCheck.clear(); foldedQuestion.clear(); visibleAnchors.clear(); trial.resetInk(); delivery->clear();
         note->hide(); discussion->hide(); note->setParent(paper);
         activePaper=paper; context->setPaper(paper);
@@ -364,19 +432,42 @@ class Desk : public QMainWindow {
         const QString label = path.isEmpty() ? candidate.title : QFileInfo(path).fileName();
         setWindowTitle(recovered ? "墨伴 · 恢复 · "+label : "墨伴 · "+label);
         activePaper=paper; pageId=notebook.pages.first().id; context->setPaper(paper); refresh(); updatePageGeometry(); fitPages(); scrollPageIntoView(paper); restoreAnchor();
+        ensurePdfPageWindow(0);
         return true;
     }
     bool loadNotebook(const Notebook &loaded, const QString &path, bool recovered) {
         Notebook candidate=loaded;
-        QList<PdfRenderedPage> rendered;
         if(!candidate.embeddedPdf.isEmpty()) {
             QString error;
+            const auto infos=PdfDocument::inspect(candidate.embeddedPdf,&error);
+            if(!infos) { QMessageBox::warning(this,recovered?"恢复失败":"打开失败",error); return false; }
+            if (infos->size() > kLazyPdfPageThreshold) {
+                if (!prepareLazySourcePages(candidate, *infos, &error)) {
+                    QMessageBox::warning(this, recovered ? "恢复失败" : "打开失败", error);
+                    return false;
+                }
+                auto session = std::make_unique<PdfRenderSession>(this);
+                QList<PdfPageInfo> opened;
+                if (!session->open(candidate.embeddedPdf, &opened, &error)) {
+                    QMessageBox::warning(this, recovered ? "恢复失败" : "打开失败", error);
+                    return false;
+                }
+                for (int i = 0; i < qMin(2, candidate.pages.size()); ++i) {
+                    const int src = candidate.pages[i].sourcePdfPage;
+                    if (src >= 0) candidate.pages[i].sourcePagePng = session->renderPageSync(src);
+                }
+                return installNotebook(candidate, path, recovered, std::move(session));
+            }
             const auto result=PdfDocument::render(candidate.embeddedPdf,&error);
             if(!result) { QMessageBox::warning(this,recovered?"恢复失败":"打开失败",error); return false; }
-            rendered=*result;
+            if(!prepareSourcePages(candidate,*result,&error)) {
+                QMessageBox::warning(this,recovered?"恢复失败":"打开失败",error);
+                return false;
+            }
+            return installNotebook(candidate,path,recovered);
         }
         QString error;
-        if(!prepareSourcePages(candidate,rendered,&error)) {
+        if(!prepareSourcePages(candidate,{},&error)) {
             QMessageBox::warning(this,recovered?"恢复失败":"打开失败",error);
             return false;
         }
@@ -422,6 +513,7 @@ class Desk : public QMainWindow {
         if(!confirmDiscard()) return;
         const QScopedValueRollback<bool> adjusting(adjustingView, true);
         clearCheckpoint();
+        pdfSession.reset();
         tutor.reset(); expandedCheck.clear(); foldedQuestion.clear(); visibleAnchors.clear(); trial.resetInk(); delivery->clear();
         note->hide(); discussion->hide(); note->setParent(paper);
         activePaper=paper; context->setPaper(paper);
@@ -455,6 +547,32 @@ class Desk : public QMainWindow {
         Notebook imported;
         imported.id=freshId(); imported.title=QFileInfo(path).completeBaseName(); imported.embeddedPdf=file.readAll();
         QString error;
+        const auto infos = PdfDocument::inspect(imported.embeddedPdf, &error);
+        if (!infos) { QMessageBox::warning(this, "导入失败", error); return; }
+        if (infos->size() > kLazyPdfPageThreshold) {
+            imported.pages.clear();
+            for (int index = 0; index < infos->size(); ++index) {
+                NotebookPage page;
+                page.id = freshId();
+                page.sourcePdfPage = index;
+                page.millimeters = infos->at(index).sizeMillimeters;
+                imported.pages.append(page);
+            }
+            if (!prepareLazySourcePages(imported, *infos, &error)) { QMessageBox::warning(this, "导入失败", error); return; }
+            if (!confirmDiscard()) return;
+            auto session = std::make_unique<PdfRenderSession>(this);
+            QList<PdfPageInfo> opened;
+            if (!session->open(imported.embeddedPdf, &opened, &error)) {
+                QMessageBox::warning(this, "导入失败", error);
+                return;
+            }
+            for (int i = 0; i < qMin(2, imported.pages.size()); ++i)
+                imported.pages[i].sourcePagePng = session->renderPageSync(i);
+            installNotebook(imported, {}, false, std::move(session));
+            if (notebook.id == imported.id) scheduleCheckpoint();
+            setWindowTitle("墨伴 · " + imported.title);
+            return;
+        }
         const auto rendered=PdfDocument::render(imported.embeddedPdf,&error);
         if(!rendered) { QMessageBox::warning(this,"导入失败",error); return; }
         imported.pages.clear();
@@ -543,6 +661,9 @@ class Desk : public QMainWindow {
         note->setParent(activePaper);
         for(auto *widget:pagesContainer->findChildren<QWidget*>()) if(auto *candidate=dynamic_cast<Paper*>(widget)) candidate->tool=paper->tool;
         context->setPaper(activePaper); restoreAnchor(); refresh();
+        for (int i = 0; i < notebook.pages.size(); ++i) {
+            if (notebook.pages.at(i).id == id) { ensurePdfPageWindow(i); break; }
+        }
         if (scroll) scrollPageIntoView(activePaper);
     }
     void addNotebookPage() {
@@ -831,7 +952,7 @@ protected:
             tutor.request(notebook.annotations.last(), *canvas, context->snapshot(), {}, true);
             return;
         }
-        const int sourcePdfPage = canvas->property("sourcePdfPage").toInt();
+        const int sourcePdfPage = canvas->property("sourcePdfPage").isValid() ? canvas->property("sourcePdfPage").toInt() : -1;
         const auto hash = Annotation::regionHash(sourcePdfPage, canvas->selectedRegion);
         if (hash.isEmpty()) return;
         for (auto &a : notebook.annotations) {
@@ -865,6 +986,7 @@ protected:
         if (!a) return;
         crop->clear();
         if (!a->stale) {
+            if (a->strokeIds.isEmpty() && tutor.ensurePageRendered) tutor.ensurePageRendered(*activePaper);
             const auto image = a->strokeIds.isEmpty()
                 ? activePaper->regionImage(a->region)
                 : activePaper->strokeImage(a->strokeIds);
@@ -1306,6 +1428,12 @@ public:
         tutor.pairingChanged=[this](QString id,QString message){
             if (auto *a=currentAnchor(); a && a->anchorId==id) { updatePairing(*a); positionNote(); }
             notice(message);
+        };
+        tutor.ensurePageRendered = [this](Paper &canvas) {
+            const int src = canvas.property("sourcePdfPage").toInt();
+            if (src < 0 || !canvas.sourcePagePng.isEmpty() || !pdfSession || !pdfSession->isOpen()) return;
+            const QByteArray png = pdfSession->renderPageSync(src);
+            if (!png.isEmpty()) canvas.sourcePagePng = png;
         };
         tutor.changed = [this](const Annotation &a){
             scheduleCheckpoint();

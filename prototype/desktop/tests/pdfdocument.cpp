@@ -210,6 +210,34 @@ private slots:
             }
         QVERIFY(redInk);
     }
+
+    void inspectAndLazyRenderSession() {
+        const QByteArray pdf = mixedPdf();
+        QString error;
+        const auto infos = PdfDocument::inspect(pdf, &error);
+        QVERIFY2(infos && infos->size() == 4, qPrintable(error));
+
+        PdfRenderSession session;
+        QList<PdfPageInfo> openedInfos;
+        QVERIFY2(session.open(pdf, &openedInfos, &error), qPrintable(error));
+        QCOMPARE(openedInfos.size(), 4);
+
+        QHash<int, QByteArray> asyncResults;
+        session.pageRendered = [&](int idx, QByteArray png) {
+            asyncResults.insert(idx, std::move(png));
+        };
+        session.requestPage(2, true);
+        QTRY_VERIFY_WITH_TIMEOUT(asyncResults.contains(2), 10000);
+        QImage asyncImg;
+        QVERIFY(asyncImg.loadFromData(asyncResults.value(2), "PNG"));
+
+        const QByteArray syncPng = session.renderPageSync(0);
+        QVERIFY(!syncPng.isEmpty());
+        QImage syncImg;
+        QVERIFY(syncImg.loadFromData(syncPng, "PNG"));
+        session.close();
+        QVERIFY(!session.isOpen());
+    }
 };
 
 int main(int argc, char **argv) {

@@ -20,6 +20,7 @@ class LecturePageInput(BaseModel):
 class LectureIndexRequest(BaseModel):
     title: str = ""
     pages: list[LecturePageInput] = Field(default_factory=list)
+    merge: bool = False
 
 
 class LectureStatusResponse(BaseModel):
