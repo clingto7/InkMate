@@ -691,6 +691,9 @@ class WorkspaceState(
         when (update) {
             is TutorUpdate.AnnotationChanged -> {
                 replaceAnnotation(update.annotation)
+                // An applied update supersedes any earlier status line (offline
+                // notice, degraded warning) for this anchor.
+                anchorStatuses = anchorStatuses - update.annotation.anchorId
                 if (visibleAnchorIds[update.annotation.pageId] == update.annotation.anchorId) {
                     canvasRevision++
                 } else if (!tutor.busy(update.annotation.anchorId)) {

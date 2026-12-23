@@ -251,7 +251,7 @@ fun WorkspaceScreen(
         PageNavRow(
             index = state.activePageIndex,
             count = state.notebook.pages.size,
-            strokeCount = page.strokes.size,
+            strokeCount = canvasState.strokes.size,
             selectionSummary = selectionSummary(canvasState),
             onPrevious = state::previousPage,
             onNext = state::nextPage,

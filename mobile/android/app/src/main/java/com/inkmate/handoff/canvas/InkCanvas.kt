@@ -172,7 +172,7 @@ fun InkCanvas(
                     textMeasurer = textMeasurer,
                 ).render(this)
             }
-            .pointerInput(tool, brushAppearance) {
+            .pointerInput(state, tool, brushAppearance) {
                 awaitPointerEventScope {
                     while (true) {
                         val (downEvent, down) = awaitPress() ?: continue
