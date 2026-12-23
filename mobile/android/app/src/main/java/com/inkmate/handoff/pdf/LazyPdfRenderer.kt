@@ -19,10 +19,11 @@ import java.io.IOException
  * Lazy PDF page renderer for Android, mirroring the desktop large-textbook
  * pipeline (commit 756f8aa): a window of pages around the reading position
  * is rendered ahead (at most 3 renders outstanding), stored pages outside
- * the keep window are dropped, and the decoded-bitmap cache is bounded to
- * [MAX_CACHED_PAGES] LRU entries. Page handles follow the explicit
- * `PdfRenderer` lifecycle: one page open per render, closed immediately
- * after the bitmap is produced.
+ * the keep window are dropped, and the decoded-bitmap cache is bounded by
+ * accumulated decoded bytes (desktop: a 96 MB `QCache`; pages that alone
+ * exceed the budget render on demand instead of being cached). Page handles
+ * follow the explicit `PdfRenderer` lifecycle: one page open per render,
+ * closed immediately after the bitmap is produced.
  *
  * The window/cache/prefetch kernel lives in the framework-free
  * [RenderWindowCoordinator]; `PdfRenderer` itself sits behind [PageSource]
@@ -110,9 +111,13 @@ class LazyPdfRenderer(
     var onPageReady: ((pageIndex: Int, bitmap: Bitmap) -> Unit)? = null
 
     private val source: PageSource = AndroidPdfPageSource(pdfBytes, cacheDir)
-    private val coordinator = RenderWindowCoordinator()
+    private val coordinator = RenderWindowCoordinator(pageCostBytes = ::expectedPageCostBytes)
     private val mutex = Mutex()
     private val bitmaps = HashMap<Int, Bitmap>()
+
+    /** Memoized expected decoded bytes per page for the oversize skip. */
+    private val expectedCosts = HashMap<Int, Long>()
+
     private val jobs = ArrayList<Job>()
 
     @Volatile
@@ -191,13 +196,41 @@ class LazyPdfRenderer(
             coordinator.onRenderFailed(pageIndex)
             return null
         }
-        val evicted = coordinator.onRenderCompleted(pageIndex)
+        val completion = coordinator.onRenderCompleted(pageIndex, bitmap.byteCount.toLong())
         synchronized(bitmaps) {
-            bitmaps[pageIndex] = bitmap
-            for (evictedPage in evicted) bitmaps.remove(evictedPage)
+            if (completion.cached) {
+                bitmaps[pageIndex] = bitmap
+            } else {
+                // A page that alone exceeds the cache budget renders on
+                // demand; keep the bitmap map in step with the cache.
+                bitmaps.remove(pageIndex)
+            }
+            for (evictedPage in completion.evicted) bitmaps.remove(evictedPage)
         }
         onPageReady?.invoke(pageIndex, bitmap)
         return bitmap
+    }
+
+    /**
+     * Expected decoded bytes for one page (width x height x 4 for ARGB_8888,
+     * the desktop `QCache` cost), or null when the geometry cannot be read
+     * right now. The coordinator skips prefetching pages whose cost alone
+     * exceeds the cache budget; failures return null so the page dispatches
+     * normally and the actual bitmap cost decides caching at completion.
+     */
+    private fun expectedPageCostBytes(pageIndex: Int): Long? {
+        synchronized(expectedCosts) { expectedCosts[pageIndex] }?.let { return it }
+        val cost = try {
+            val geometry = source.pageGeometry(pageIndex)
+            val scale = RenderScaleMath.cappedScale(renderScale, geometry)
+            if (scale <= 0f) return null
+            val size = geometry.pixelSize(scale)
+            size.width.toLong() * size.height * 4L
+        } catch (_: Exception) {
+            return null
+        }
+        synchronized(expectedCosts) { expectedCosts[pageIndex] = cost }
+        return cost
     }
 
     override fun close() {
@@ -213,9 +246,6 @@ class LazyPdfRenderer(
     companion object {
         /** Device-pixel render scale before the desktop caps apply. */
         const val DEFAULT_RENDER_SCALE = 2.0f
-
-        /** Bounded LRU bitmap cache (assignment: at most 16 pages). */
-        const val MAX_CACHED_PAGES = 16
 
         const val DEFAULT_JPEG_QUALITY = 85
     }
