@@ -291,7 +291,7 @@ class WorkspaceState(
                     showNotice("已导入讲义 · ${imported.pages.size} 页")
                 }
             }
-            imported.embeddedPdf?.let { ensureLectureIndexed(sha256Hex(it), imported.title) }
+            imported.embeddedPdf?.let { ensureLectureIndexed(sha256Hex(it)) }
         }
     }
 
@@ -323,19 +323,21 @@ class WorkspaceState(
     }
 
     /**
-     * Lecture indexing guard (desktop `ensureLecture`): report when the
-     * backend has not indexed this PDF yet and continue. Android cannot
-     * extract a PDF text layer, and the desktop deliberately refuses to
-     * create an empty index ("No text layer: preserve image-based tutoring"),
-     * so no empty index upload is attempted here.
+     * Lecture indexing guard (desktop `ensureLecture`): report when this PDF
+     * still needs its lecture index / knowledge cards and continue. Android
+     * cannot extract a PDF text layer, and the desktop deliberately refuses
+     * to create an empty index ("No text layer: preserve image-based
+     * tutoring"), so no empty index upload is attempted here. Nothing is
+     * persisted; the notice re-fires on every import while the cards are
+     * missing.
      */
-    private fun ensureLectureIndexed(pdfSha256: String, title: String) {
+    private fun ensureLectureIndexed(pdfSha256: String) {
         scope.launch {
             try {
                 val status = tutorApi.lectureStatus(settings.backendUrl, pdfSha256)
-                if (!status.indexed) {
+                if (!status.hasKnowledgeCard) {
                     launch(Dispatchers.Main) {
-                        showNotice("讲义知识卡尚未建立（$title），提示将仅基于笔迹与图像")
+                        showNotice("此讲义需先在桌面端完成索引与知识卡建立，批注出处引用方可生效")
                     }
                 }
             } catch (_: Exception) {
