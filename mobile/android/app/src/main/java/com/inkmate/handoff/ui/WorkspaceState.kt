@@ -164,7 +164,11 @@ class WorkspaceState(
         tutor.listener = TutorListener { update ->
             scope.launch(Dispatchers.Main) { onTutorUpdate(update) }
         }
-        startRecoverySession()
+        // Route the initial blank notebook through installNotebook so the tutor
+        // controller attaches to it (raw `Notebook.create()` at the property
+        // declaration never registers, and every margin-note request would
+        // silently abort with a detached controller).
+        installNotebook(Notebook.create(), null)
         listPendingRecoveries()
         restoreTrialOptIn()
     }
