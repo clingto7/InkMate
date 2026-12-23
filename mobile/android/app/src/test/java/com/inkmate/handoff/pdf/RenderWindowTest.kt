@@ -10,8 +10,10 @@ import org.junit.Test
  * Lazy-window kernel tests: the planner mirrors desktop `ensurePdfPageWindow`
  * (radius 3 prefetch, keep radius 16), the scheduler mirrors
  * `PdfRenderSession::requestPage` dedupe/prioritization with at most 3
- * outstanding renders, and the coordinator lets a fake page source drive the
- * whole lifecycle the way the desktop tests do.
+ * outstanding renders, the cache mirrors the desktop cost-bounded `QCache`
+ * (96 MB of decoded bytes, LRU eviction, oversize pages refused), and the
+ * coordinator lets a fake page source drive the whole lifecycle the way the
+ * desktop tests do.
  */
 class RenderWindowTest {
 
@@ -89,17 +91,75 @@ class RenderWindowTest {
     // ------------------------------------------------------------- cache
 
     @Test
-    fun cacheEvictsLeastRecentlyUsedBeyondCapacity() {
-        val cache = LruCachePolicy()
-        for (page in 0 until LruCachePolicy.DEFAULT_CAPACITY) {
-            assertTrue(cache.record(page).isEmpty())
-        }
-        assertEquals(LruCachePolicy.DEFAULT_CAPACITY, cache.size)
-        // Touch page 0 so page 1 becomes the least recently used.
-        cache.touch(0)
-        assertEquals(listOf(1), cache.record(16))
-        assertTrue(cache.contains(0))
-        assertFalse(cache.contains(1))
+    fun cacheAccumulatesCostAndEvictsLeastRecentlyUsedOverBudget() {
+        val cache = CostLruCachePolicy(budgetBytes = 250)
+        cache.record(0, 100)
+        cache.record(1, 100)
+        assertEquals(200, cache.cachedCostBytes)
+        assertEquals(2, cache.size)
+        // Recording page 2 would exceed the budget: page 0 (LRU) is evicted.
+        val record = cache.record(2, 100)
+        assertTrue(record.cached)
+        assertEquals(listOf(0), record.evicted)
+        assertEquals(setOf(1, 2), cache.keys())
+        assertEquals(200, cache.cachedCostBytes)
+        // Touch page 1 so page 2 becomes the least recently used.
+        cache.touch(1)
+        assertEquals(listOf(2), cache.record(3, 100).evicted)
+        assertTrue(cache.contains(1))
+        assertFalse(cache.contains(2))
+        assertEquals(200, cache.cachedCostBytes)
+    }
+
+    @Test
+    fun cacheNeverHoldsAPageLargerThanTheBudget() {
+        val cache = CostLruCachePolicy(budgetBytes = 250)
+        cache.record(0, 100)
+        // A page whose decoded bytes alone exceed the budget is refused.
+        val record = cache.record(1, 300)
+        assertFalse(record.cached)
+        assertTrue(record.evicted.isEmpty())
+        assertEquals(setOf(0), cache.keys())
+        assertEquals(100, cache.cachedCostBytes)
+        // Fitting entries still cache next to the refused page.
+        val fitting = cache.record(2, 150)
+        assertTrue(fitting.cached)
+        assertTrue(fitting.evicted.isEmpty())
+        assertEquals(setOf(0, 2), cache.keys())
+        assertEquals(250, cache.cachedCostBytes)
+    }
+
+    @Test
+    fun reRecordingAPageReplacesItsCost() {
+        val cache = CostLruCachePolicy(budgetBytes = 250)
+        cache.record(0, 100)
+        cache.record(1, 100)
+        val grown = cache.record(0, 150)
+        assertTrue(grown.cached)
+        assertTrue(grown.evicted.isEmpty())
+        assertEquals(250, cache.cachedCostBytes)
+        assertEquals(setOf(0, 1), cache.keys())
+        // Growing further evicts to make room, like a fresh record would.
+        val overBudget = cache.record(0, 200)
+        assertTrue(overBudget.cached)
+        assertEquals(listOf(1), overBudget.evicted)
+        assertEquals(200, cache.cachedCostBytes)
+        assertEquals(setOf(0), cache.keys())
+    }
+
+    @Test
+    fun removeFreesTheRecordedCost() {
+        val cache = CostLruCachePolicy(budgetBytes = 250)
+        cache.record(0, 100)
+        cache.record(1, 100)
+        assertTrue(cache.remove(1))
+        assertFalse(cache.remove(99))
+        assertEquals(100, cache.cachedCostBytes)
+        // The freed budget admits another page without eviction.
+        val record = cache.record(2, 100)
+        assertTrue(record.cached)
+        assertTrue(record.evicted.isEmpty())
+        assertEquals(200, cache.cachedCostBytes)
     }
 
     // ------------------------------------------------------- coordinator
@@ -114,9 +174,9 @@ class RenderWindowTest {
         assertTrue(first.evicted.isEmpty())
 
         // Fake "page rendered" callbacks (the desktop pageRendered signal).
-        coordinator.onRenderCompleted(30)
-        coordinator.onRenderCompleted(31)
-        coordinator.onRenderCompleted(29)
+        coordinator.onRenderCompleted(30, 100)
+        coordinator.onRenderCompleted(31, 100)
+        coordinator.onRenderCompleted(29, 100)
         assertEquals(setOf(30, 31, 29), coordinator.cachedPages())
 
         // Move one page forward: the non-cached window is 32..34 (29..31 cached).
@@ -133,9 +193,9 @@ class RenderWindowTest {
         // Jump far away: completed pages outside the keep radius are evicted.
         // Finish the remaining prefetches first so all slots are free and a
         // full three-render window dispatches around the new center.
-        coordinator.onRenderCompleted(32)
-        coordinator.onRenderCompleted(33)
-        coordinator.onRenderCompleted(34)
+        coordinator.onRenderCompleted(32, 100)
+        coordinator.onRenderCompleted(33, 100)
+        coordinator.onRenderCompleted(34, 100)
         val jump = coordinator.onPageChanged(50, 61)
         // 34 stays: |34 - 50| = 16 is exactly at the keep radius.
         assertEquals(setOf(29, 30, 31, 32, 33), jump.evicted.toSet())
@@ -144,10 +204,75 @@ class RenderWindowTest {
     }
 
     @Test
+    fun coordinatorEvictsByCostUnderBudgetPressure() {
+        val coordinator = RenderWindowCoordinator(cache = CostLruCachePolicy(budgetBytes = 250))
+        coordinator.onPageChanged(30, 61)
+        coordinator.onRenderCompleted(30, 100)
+        coordinator.onRenderCompleted(31, 100)
+        // Caching page 29 would exceed the budget: page 30 (LRU) is evicted.
+        val completion = coordinator.onRenderCompleted(29, 100)
+        assertTrue(completion.cached)
+        assertEquals(listOf(30), completion.evicted)
+        assertEquals(setOf(31, 29), coordinator.cachedPages())
+    }
+
+    @Test
+    fun prefetchSkipsPagesThatAloneExceedTheBudget() {
+        // Page 30 fits the budget; every other page would decode to 500 bytes.
+        val coordinator = RenderWindowCoordinator(
+            cache = CostLruCachePolicy(budgetBytes = 400),
+            pageCostBytes = { if (it == 30) 100L else 500L },
+        )
+        val update = coordinator.onPageChanged(30, 61)
+        // Only the center dispatches; the prefetch window renders on demand.
+        assertEquals(listOf(30), update.dispatched)
+        assertEquals(30, update.centerDispatched)
+        assertTrue(coordinator.onRenderCompleted(30, 100).cached)
+        // The skipped neighbors are never cached, so the next window change
+        // still lists them as candidates and skips them again; nothing loops.
+        val next = coordinator.onPageChanged(30, 61)
+        assertTrue(next.dispatched.isEmpty())
+        assertEquals(setOf(30), coordinator.cachedPages())
+    }
+
+    @Test
+    fun oversizedCentersAreNotDispatchedAndRenderOnDemand() {
+        val coordinator = RenderWindowCoordinator(
+            cache = CostLruCachePolicy(budgetBytes = 400),
+            pageCostBytes = { 500L },
+        )
+        val update = coordinator.onPageChanged(30, 61)
+        assertNull(update.centerDispatched)
+        assertTrue(update.dispatched.isEmpty())
+        // Render-on-demand completion: the cache refuses the giant page.
+        val completion = coordinator.onRenderCompleted(30, 500)
+        assertFalse(completion.cached)
+        assertTrue(coordinator.cachedPages().isEmpty())
+    }
+
+    @Test
+    fun skippedOversizedPagesDoNotOccupyPrefetchSlots() {
+        val coordinator = RenderWindowCoordinator(
+            cache = CostLruCachePolicy(budgetBytes = 600),
+            pageCostBytes = { if (it == 33) 700L else 100L },
+        )
+        coordinator.onPageChanged(30, 61)
+        for (page in listOf(30, 31, 29, 32, 28, 33)) {
+            coordinator.onRenderCompleted(page, if (page == 33) 700L else 100L)
+        }
+        // 33 refused the cache; the five fitting pages stay cached.
+        assertEquals(setOf(30, 31, 29, 32, 28), coordinator.cachedPages())
+        // The window needs only 33 (oversized) and 27 now: 33 is skipped and
+        // 27 takes the slot instead of stalling behind the giant page.
+        val update = coordinator.onPageChanged(30, 61)
+        assertEquals(listOf(27), update.dispatched)
+    }
+
+    @Test
     fun invalidateDropsCacheAndFlightBookkeeping() {
         val coordinator = RenderWindowCoordinator()
         coordinator.onPageChanged(10, 61)
-        coordinator.onRenderCompleted(10)
+        coordinator.onRenderCompleted(10, 100)
         coordinator.invalidate(10)
         assertFalse(coordinator.cachedPages().contains(10))
     }

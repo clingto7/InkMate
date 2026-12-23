@@ -10,7 +10,12 @@ package com.inkmate.handoff.pdf
  *   than [RenderWindowPlanner.keepRadius] pages from the center;
  * - `PdfRenderSession::requestPage` deduplicates in-flight and queued pages,
  *   prepending high-priority requests;
- * - a bounded LRU cache keeps at most [LruCachePolicy.capacity] page images.
+ * - a cost-bounded LRU cache keeps the decoded page images under
+ *   [CostLruCachePolicy.budgetBytes] (desktop: `pdfPageCache` is a `QCache`
+ *   with `setMaxCost(96 * 1024)` KiB of decoded bitmap bytes), evicting the
+ *   least recently used pages until the accumulated cost fits, and never
+ *   caching a page whose bitmap alone exceeds the budget — the desktop
+ *   re-decodes such pages on every paint, so they render on demand.
  *
  * On Android the window kernel is shared with a `PdfRenderer` wrapper that
  * opens one page handle per render and closes it immediately afterwards.
@@ -115,19 +120,31 @@ class PrefetchScheduler(private val maxInFlight: Int = DEFAULT_MAX_IN_FLIGHT) {
 }
 
 /**
- * Page-count bounded LRU order for the bitmap cache (desktop keeps decoded
- * pages near the reading position; Android bounds the set to 16 entries).
+ * Cost-bounded LRU order for the bitmap cache, mirroring the desktop
+ * `QCache` (`pdfPageCache`, `setMaxCost(96 * 1024)` KiB): every entry carries
+ * the decoded bytes it occupies (width x height x 4 for ARGB_8888), and
+ * recording a page evicts least-recently-used entries until the accumulated
+ * cost fits the budget. A page whose decoded bitmap alone exceeds the budget
+ * is never cached — the desktop re-decodes such pages on every paint, so
+ * oversized pages render on demand instead.
  */
-class LruCachePolicy(private val capacity: Int = DEFAULT_CAPACITY) {
-    init {
-        require(capacity >= 1) { "capacity must be at least 1" }
+class CostLruCachePolicy(val budgetBytes: Long = DEFAULT_BUDGET_BYTES) {
+    companion object {
+        /** Desktop budget: `QCache::setMaxCost(96 * 1024)` KiB of decoded bytes. */
+        const val DEFAULT_BUDGET_BYTES = 96L * 1024 * 1024
     }
 
-    companion object {
-        const val DEFAULT_CAPACITY = 16
+    init {
+        require(budgetBytes >= 1) { "budgetBytes must be positive" }
     }
 
     private val order = LinkedHashSet<Int>()
+    private val costs = HashMap<Int, Long>()
+
+    private var totalCostBytes = 0L
+
+    /** Accumulated decoded bytes of every cached page. */
+    val cachedCostBytes: Long get() = totalCostBytes
 
     val size: Int get() = order.size
 
@@ -136,19 +153,31 @@ class LruCachePolicy(private val capacity: Int = DEFAULT_CAPACITY) {
     fun contains(pageIndex: Int): Boolean = pageIndex in order
 
     /**
-     * Records [pageIndex] as most recently used and evicts the least
-     * recently used entries beyond capacity, returning their indices.
+     * Records [pageIndex] as most recently used with a decoded-byte cost of
+     * [costBytes], evicting least-recently-used entries until the total cost
+     * fits the budget. A page whose cost alone exceeds the budget is not
+     * cached; [CacheWriteResult.cached] reports that so callers drop the
+     * bitmap.
      */
-    fun record(pageIndex: Int): List<Int> {
+    fun record(pageIndex: Int, costBytes: Long): CacheWriteResult {
+        require(costBytes >= 1) { "costBytes must be positive" }
+        if (costBytes > budgetBytes) {
+            return CacheWriteResult(cached = false, evicted = emptyList())
+        }
+        // Re-recording a cached page replaces its cost before evicting.
+        costs.remove(pageIndex)?.let { totalCostBytes -= it }
         order.remove(pageIndex)
-        order.add(pageIndex)
         val evicted = ArrayList<Int>()
-        while (order.size > capacity) {
+        while (totalCostBytes + costBytes > budgetBytes && order.isNotEmpty()) {
             val oldest = order.first()
+            totalCostBytes -= costs.remove(oldest) ?: 0L
             order.remove(oldest)
             evicted.add(oldest)
         }
-        return evicted
+        order.add(pageIndex)
+        costs[pageIndex] = costBytes
+        totalCostBytes += costBytes
+        return CacheWriteResult(cached = true, evicted = evicted)
     }
 
     /** Marks a cached entry as most recently used. */
@@ -156,8 +185,19 @@ class LruCachePolicy(private val capacity: Int = DEFAULT_CAPACITY) {
         if (order.remove(pageIndex)) order.add(pageIndex)
     }
 
-    fun remove(pageIndex: Int): Boolean = order.remove(pageIndex)
+    fun remove(pageIndex: Int): Boolean {
+        costs.remove(pageIndex)?.let { totalCostBytes -= it }
+        return order.remove(pageIndex)
+    }
 }
+
+/** Result of recording a rendered page into the cost-bounded cache. */
+data class CacheWriteResult(
+    /** Whether the page itself is cached; false when alone over budget. */
+    val cached: Boolean,
+    /** Pages evicted to make room, in eviction order. */
+    val evicted: List<Int>,
+)
 
 /**
  * Composes planner, scheduler and cache policy into the single entry point
@@ -167,11 +207,21 @@ class LruCachePolicy(private val capacity: Int = DEFAULT_CAPACITY) {
 class RenderWindowCoordinator(
     private val planner: RenderWindowPlanner = RenderWindowPlanner(),
     private val scheduler: PrefetchScheduler = PrefetchScheduler(),
-    private val cache: LruCachePolicy = LruCachePolicy(),
+    private val cache: CostLruCachePolicy = CostLruCachePolicy(),
+    /**
+     * Expected decoded bitmap bytes per page, or null when unknown. Pages
+     * whose expected cost alone exceeds the cache budget skip dispatch and
+     * render on demand (desktop cache degrade).
+     */
+    private val pageCostBytes: ((Int) -> Long?)? = null,
 ) {
     /** Effect of one reading-position change. */
     data class WindowUpdate(
-        /** The center page if it had to be dispatched now, else null. */
+        /**
+         * The center page if it had to be dispatched now, else null (null
+         * also when the center renders on demand because it alone exceeds
+         * the cache budget).
+         */
         val centerDispatched: Int?,
         /** Pages dispatched this update, in dispatch order (center first). */
         val dispatched: List<Int>,
@@ -185,7 +235,7 @@ class RenderWindowCoordinator(
         for (pageIndex in plan.evictions) {
             if (cache.remove(pageIndex)) evicted.add(pageIndex)
         }
-        val dispatched = scheduler.dispatch(plan.requests)
+        val dispatched = scheduler.dispatch(plan.requests.filterNot { exceedsBudget(it.pageIndex) })
         return WindowUpdate(
             centerDispatched = dispatched.firstOrNull { it == center },
             dispatched = dispatched,
@@ -193,10 +243,10 @@ class RenderWindowCoordinator(
         )
     }
 
-    /** A page finished rendering; frees its slot, then caches it (LRU). */
-    fun onRenderCompleted(pageIndex: Int): List<Int> {
+    /** A page finished rendering; frees its slot, then caches it by cost. */
+    fun onRenderCompleted(pageIndex: Int, costBytes: Long): CacheWriteResult {
         scheduler.complete(pageIndex)
-        return cache.record(pageIndex)
+        return cache.record(pageIndex, costBytes)
     }
 
     /** A render failed; the slot frees so the next window change retries. */
@@ -211,4 +261,10 @@ class RenderWindowCoordinator(
     }
 
     fun cachedPages(): Set<Int> = cache.keys()
+
+    /** True when [pageIndex]'s expected bitmap alone exceeds the budget. */
+    private fun exceedsBudget(pageIndex: Int): Boolean {
+        val cost = pageCostBytes?.invoke(pageIndex) ?: return false
+        return cost > cache.budgetBytes
+    }
 }
