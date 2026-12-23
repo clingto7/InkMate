@@ -430,4 +430,28 @@ class TutorControllerTest {
             assertFalse(h.controller.annotation(h.anchorId)!!.retryPending)
         }
     }
+
+    @Test
+    fun replyToAnchorDrawnAfterAttachIsNotFlaggedStale() {
+        val fix = fixture()
+        // Fresh notebook: the attach-time page snapshot carries no strokes, mirroring
+        // a workspace install where the user draws on the canvas afterwards.
+        val freshNotebook = fix.notebook.copy(pages = listOf(NotebookPage(id = pageId)))
+        val anchor = fix.annotation
+        val backend = StubBackend()
+        backend.handler = { StubBackend.StubResponse(body = marginReply(anchor, version = 1, hint = "新笔迹提示")) }
+        backend.use {
+            val h = harness(backend, fixture = Fixture(freshNotebook, fix.strokes, anchor))
+            // The user draws, the workspace reports the live ink, then lasso creates
+            // the anchor and fires the initial request.
+            h.controller.markInkChanged(pageId, fix.strokes)
+            h.controller.upsertAnnotation(anchor)
+            h.controller.request(anchor.anchorId, context(fix.strokes), question = "", initial = true)
+            await { backend.requestsTo("/api/v1/tutor/margin-note").size == 1 }
+            await { h.controller.annotation(anchor.anchorId)?.hint == "新笔迹提示" }
+            val applied = h.controller.annotation(anchor.anchorId)!!
+            assertFalse("live-ink truth must not flag a fresh anchor stale", applied.stale)
+            assertFalse(applied.retryPending)
+        }
+    }
 }

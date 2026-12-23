@@ -102,6 +102,7 @@ class TutorController(
     private var notebookId: String? = null
     private val annotations = mutableListOf<Annotation>()
     private var pages: List<NotebookPage> = emptyList()
+    private val liveStrokesByPage = HashMap<String, List<Stroke>>()
     private var pdfSha256: String? = null
     private val pending = HashMap<String, Int>()
     private val epoch = AtomicLong(0)
@@ -118,6 +119,7 @@ class TutorController(
             annotations.clear()
             annotations.addAll(notebook.annotations)
             pages = notebook.pages
+            liveStrokesByPage.clear()
             pdfSha256 = notebook.embeddedPdf?.takeIf { it.isNotEmpty() }?.let { sha256Hex(it) }
             pending.clear()
             epoch.incrementAndGet()
@@ -229,6 +231,12 @@ class TutorController(
      */
     fun markInkChanged(pageId: String, pageStrokes: List<Stroke>) {
         synchronized(lock) {
+            // The caller's live strokes are the truth for later reply-time stale
+            // re-checks: the attach-time page snapshot goes stale the moment the
+            // user draws on the canvas, and recomputing against it would wrongly
+            // flag fresh anchors as old-ink (desktop recomputes against its live
+            // notebook reference instead).
+            liveStrokesByPage[pageId] = pageStrokes
             annotations.forEachIndexed { index, anchor ->
                 if (anchor.pageId != pageId || anchor.stale || isPdfRegionAnchor(anchor)) return@forEachIndexed
                 if (Annotation.geometryHash(pageStrokes, anchor.strokeIds) != anchor.anchorHash) {
@@ -280,12 +288,15 @@ class TutorController(
             var updated = anchor
             if (!isPdfRegionAnchor(anchor)) {
                 // Keep the reply but preserve the old-ink flag: an erase during the wait
-                // marks the anchor stale immediately, and the attach-time page snapshot
-                // re-check must never clear it (desktop recomputes against its live
-                // notebook; here the caller's live stroke truth is markInkChanged).
-                val page = pages.firstOrNullFor(ticket.pageId)
-                val staleBySnapshot = page != null &&
-                    Annotation.geometryHash(page.strokes, updated.strokeIds) != ticket.anchorHash
+                // marks the anchor stale immediately, and the re-check must never clear
+                // it (desktop recomputes against its live notebook). Recompute against
+                // the caller's latest reported strokes when available, falling back to
+                // the attach-time page snapshot for pages the caller has not touched.
+                val liveStrokes = liveStrokesByPage[ticket.pageId]
+                val snapshotStrokes = pages.firstOrNullFor(ticket.pageId)?.strokes
+                val truth = liveStrokes ?: snapshotStrokes
+                val staleBySnapshot = truth != null &&
+                    Annotation.geometryHash(truth, updated.strokeIds) != ticket.anchorHash
                 updated = updated.copy(stale = updated.stale || staleBySnapshot)
             }
             val discuss = ticket.question.isNotEmpty()
