@@ -128,6 +128,23 @@ class TutorController(
         annotations.firstOrNull { it.anchorId == anchorId }
     }
 
+    /**
+     * Integration fix (worker D): registers or replaces one annotation in the
+     * controller's copy so a freshly created lasso anchor can open requests.
+     * Desktop parity relies on `TutorScheduler` holding a live reference to
+     * the notebook, so `request` sees anchors appended after construction;
+     * this controller copies at [attach], which would make every new anchor
+     * a silent no-op (`request` returns when the id is unknown). Unlike
+     * [attach], the epoch and pending tickets are untouched, so in-flight
+     * replies for other anchors keep applying.
+     */
+    fun upsertAnnotation(annotation: Annotation) {
+        synchronized(lock) {
+            val index = annotations.indexOfFirst { it.anchorId == annotation.anchorId }
+            if (index >= 0) annotations[index] = annotation else annotations.add(annotation)
+        }
+    }
+
     fun annotationsSnapshot(): List<Annotation> = synchronized(lock) { annotations.toList() }
 
     fun busy(anchorId: String): Boolean = synchronized(lock) { pending.containsKey(anchorId) }
